@@ -150,6 +150,8 @@ export interface JobSnapshot {
   done: number;
   total: number;
   percent: number;
+  elapsed_sec?: number;
+  eta_sec?: number | null;
   logs: string[];
   summary: Record<string, unknown> | null;
   error: string;

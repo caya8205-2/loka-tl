@@ -413,6 +413,47 @@ class TestServerApiAndSettings(unittest.TestCase):
         self.assertEqual(final["done"], 0)
         self.assertEqual(final["total"], 0)
         self.assertEqual(final["percent"], 0)
+        self.assertIsNone(final["eta_sec"])
+        self.assertEqual(final["elapsed_sec"], 0)
+
+    def test_job_manager_eta_and_pause_freeze(self) -> None:
+        jobs = JobManager()
+        progressed = threading.Event()
+        release = threading.Event()
+
+        def worker(emit, _pause, _cancel):
+            time.sleep(0.1)
+            emit(2, 10, "step 2")
+            progressed.set()
+            release.wait(timeout=5.0)
+            return {"done": 10}
+
+        jobs.start("ai_edit", "Stage 2: AI post-edit", worker)
+        self.assertTrue(progressed.wait(timeout=2.0))
+        mid = jobs.snapshot()
+        self.assertIsInstance(mid["eta_sec"], int)
+        self.assertGreater(mid["eta_sec"], 0)
+
+        paused = jobs.pause_toggle()
+        self.assertEqual(paused["status"], "paused")
+        paused_eta = paused["eta_sec"]
+        time.sleep(0.15)
+        still_paused = jobs.snapshot()
+        self.assertEqual(still_paused["eta_sec"], paused_eta)
+
+        resumed = jobs.pause_toggle()
+        self.assertEqual(resumed["status"], "running")
+
+        release.set()
+        deadline = time.monotonic() + 2.0
+        final = jobs.snapshot()
+        while final["status"] in ("running", "paused", "cancelling") and time.monotonic() < deadline:
+            time.sleep(0.02)
+            final = jobs.snapshot()
+
+        self.assertEqual(final["status"], "done")
+        self.assertEqual(final["percent"], 100)
+        self.assertIsNone(final["eta_sec"])
 
 
 if __name__ == "__main__":

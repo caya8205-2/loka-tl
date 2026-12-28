@@ -20,6 +20,21 @@ function formatJobLabel(job: JobSnapshot): string {
   return base;
 }
 
+function formatEta(etaSec: number | null | undefined, status: JobSnapshot["status"]): string {
+  if (status !== "running" && status !== "paused") return "";
+  if (etaSec == null || !Number.isFinite(etaSec) || etaSec < 0) return "ETA --";
+  if (etaSec < 60) return `~${Math.round(etaSec)}s`;
+  if (etaSec < 3600) {
+    const m = Math.floor(etaSec / 60);
+    const s = Math.round(etaSec % 60);
+    if (s === 60) return `~${m + 1}m 0s`;
+    return `~${m}m ${s}s`;
+  }
+  const h = Math.floor(etaSec / 3600);
+  const m = Math.floor((etaSec % 3600) / 60);
+  return `~${h}h ${m}m`;
+}
+
 export function JobFooterBar({ job, onPauseToggle, onCancel }: JobFooterBarProps) {
   const isRunning = job.status === "running" || job.status === "paused";
   const isBusy = isRunning || job.status === "cancelling";
@@ -27,6 +42,7 @@ export function JobFooterBar({ job, onPauseToggle, onCancel }: JobFooterBarProps
   const isPaused = job.status === "paused";
   const canPause = isRunning && job.kind !== "init";
   const percent = job.status === "cancelled" ? 0 : Math.max(0, Math.min(100, job.percent));
+  const etaText = formatEta(job.eta_sec, job.status);
   const barColor =
     job.status === "failed" || job.status === "stopped"
       ? "bg-[var(--semantic-err)]"
@@ -49,9 +65,14 @@ export function JobFooterBar({ job, onPauseToggle, onCancel }: JobFooterBarProps
         />
       </div>
 
-      <span className="w-10 shrink-0 text-right font-mono-ui text-[12px] text-[var(--body)]">
-        {percent}%
-      </span>
+      <div className="flex shrink-0 items-center gap-2 font-mono-ui text-[12px] tabular-nums text-[var(--body)]">
+        <span className="w-9 text-right">{percent}%</span>
+        {etaText && (
+          <span className="text-[var(--muted)]" title="Estimated time remaining">
+            {etaText}
+          </span>
+        )}
+      </div>
 
       <button type="button" onClick={onPauseToggle} disabled={!canPause} className="loka-btn h-8 px-3">
         <HugeiconsIcon icon={isPaused ? PlayIcon : PauseIcon} size={14} strokeWidth={1.9} />

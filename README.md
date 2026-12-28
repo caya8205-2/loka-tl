@@ -22,8 +22,12 @@
 
 | AI & MCP | Deploy |
 | --- | --- |
-| ![AI and MCP tab with Stage 1 Google Translate controls and Stage 2 LLM post-editor](desktop/public/Screenshot%202026-12-28%20095322.png) | ![Deploy tab with stage, apply, export ZIP, and restore backup actions](desktop/public/Screenshot%202026-12-28%20093338.png) |
-| Switch between Stage 1 Google Translate, saved LLM profiles, snapshots, and MCP client config. | Stage output first, install with automatic original-file backups, export a ZIP, or restore. |
+| ![AI and MCP tab with Stage 1 Google Translate controls and Stage 2 lines per request, parallel workers, and request delay](desktop/public/Screenshot%202026-12-28%20095322.png) | ![Deploy tab with stage, apply, export ZIP, and restore backup actions](desktop/public/Screenshot%202026-12-28%20093338.png) |
+| Set Stage 1 language and workers, configure Stage 2 lines per request, parallel calls, and delay, switch saved LLM profiles, and restore snapshots. | Stage output first, install with automatic original-file backups, export a ZIP, or restore. |
+
+![Stage 2 running in parallel with live chunk logs, MCP config, progress percentage, ETA, Pause, and Cancel](desktop/public/stage2-parallel-progress.png)
+
+*Stage 2 running 2 parallel requests (`lines/req=20`, `delay=1s`) with live chunk logs, ready-to-copy MCP config, failed-unit retry indicator, and progress bar with ETA (`8% ~38m 20s`).*
 
 ## How it works
 

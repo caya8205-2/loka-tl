@@ -17,6 +17,8 @@ const IDLE_JOB: JobSnapshot = {
   done: 0,
   total: 0,
   percent: 0,
+  elapsed_sec: 0,
+  eta_sec: null,
   logs: [],
   summary: null,
   error: "",
