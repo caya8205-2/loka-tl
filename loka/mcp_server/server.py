@@ -10,6 +10,13 @@ from typing import Any, TextIO
 from loka import __version__
 from loka.ai.glossary import match_glossary_for_batch
 from loka.core.db import ProjectDB
+from loka.core.overrides import (
+    list_overrides,
+    list_ui_images,
+    prepare_ui_image,
+    remove_override,
+    save_image_override,
+)
 
 PROTOCOL_VERSION = "2024-11-05"
 
@@ -133,6 +140,61 @@ _TOOL_DEFS: list[dict[str, Any]] = [
                 "overwrite_manual": {"type": "boolean", "default": False},
             },
             "required": ["edits"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "list_ui_images",
+        "description": "List candidate UI image assets in the game folder and whether an override exists.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "subdir": {"type": "string", "default": ""},
+                "search": {"type": "string", "default": ""},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100},
+                "offset": {"type": "integer", "minimum": 0, "default": 0},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "prepare_ui_image",
+        "description": "Export a readable image copy into workspace/ui_inspect/, decrypting RPG Maker .rpgmvp/.png_ files to PNG.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "relative_path": {"type": "string"},
+                "from_override": {"type": "boolean", "default": False},
+            },
+            "required": ["relative_path"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "save_image_override",
+        "description": "Save a translated image into workspace/overrides/, automatically re-encrypting for RPG Maker .rpgmvp/.png_ targets.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "relative_path": {"type": "string"},
+                "source_file": {"type": "string"},
+            },
+            "required": ["relative_path", "source_file"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "list_overrides",
+        "description": "List all custom asset override files saved in this workspace.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "remove_override",
+        "description": "Delete a custom asset override file by its relative path.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"relative_path": {"type": "string"}},
+            "required": ["relative_path"],
             "additionalProperties": False,
         },
     },
@@ -303,6 +365,45 @@ class LokaMcpServer:
                 strict_tags=bool(args.get("strict_tags", True)),
                 overwrite_manual=bool(args.get("overwrite_manual", False)),
             )
+
+        if name == "list_ui_images":
+            return list_ui_images(
+                self.project_dir,
+                self.project["game_path"],
+                self.project["engine_type"],
+                subdir=str(args.get("subdir", "")),
+                search=str(args.get("search", "")),
+                limit=int(args.get("limit", 100)),
+                offset=int(args.get("offset", 0)),
+            )
+
+        if name == "prepare_ui_image":
+            return prepare_ui_image(
+                self.project_dir,
+                self.project["game_path"],
+                self.project["engine_type"],
+                str(args["relative_path"]),
+                from_override=bool(args.get("from_override", False)),
+            )
+
+        if name == "save_image_override":
+            return save_image_override(
+                self.project_dir,
+                self.project["game_path"],
+                self.project["engine_type"],
+                str(args["relative_path"]),
+                str(args["source_file"]),
+            )
+
+        if name == "list_overrides":
+            return {
+                "overrides_dir": str(self.project_dir / "overrides"),
+                "overrides": list_overrides(self.project_dir),
+            }
+
+        if name == "remove_override":
+            deleted = remove_override(self.project_dir, str(args["relative_path"]))
+            return {"relative_path": str(args["relative_path"]), "deleted": deleted}
 
         raise KeyError(f"Unknown tool: {name}")
 

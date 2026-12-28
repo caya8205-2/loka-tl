@@ -2,11 +2,12 @@ import { useState } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Archive01Icon,
+  Delete02Icon,
+  Image02Icon,
   Package01Icon,
   Plug01Icon,
   Refresh01Icon,
   Rocket01Icon,
-  Rotate01Icon,
 } from "@hugeicons/core-free-icons";
 import { api, pickSaveZip } from "../api/client";
 import { ConfirmModal } from "../components/ConfirmModal";
@@ -17,10 +18,12 @@ import type { ProjectState } from "../types/loka";
 interface DeployViewProps {
   projectState: ProjectState | null;
   onDataChanged: () => void;
+  onOpenAssets?: () => void;
 }
 
-export function DeployView({ projectState, onDataChanged }: DeployViewProps) {
+export function DeployView({ projectState, onDataChanged, onOpenAssets }: DeployViewProps) {
   const [wordWrap, setWordWrap] = useState(true);
+  const [forceDefaultMenu, setForceDefaultMenu] = useState(false);
   const [onlineFallback, setOnlineFallback] = useState(true);
   const [compileFallback, setCompileFallback] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -45,10 +48,18 @@ export function DeployView({ projectState, onDataChanged }: DeployViewProps) {
   const engine = projectState.project.engine_type;
   const isRpgm = engine === "rpgm_mv" || engine === "rpgm_mz";
   const isUnity = engine === "unity_mono";
+  const backupSummary = projectState.backup_summary;
+  const hasBackup = backupSummary?.has_backup ?? projectState.has_backup;
+  const patchInstalled = backupSummary?.patch_installed ?? Boolean(projectState.patch_installed);
+  const backedUpFiles = backupSummary?.backed_up_files ?? 0;
+  const addedFiles = backupSummary?.added_files ?? 0;
+  const overridesCount = projectState.overrides_count ?? 0;
+  const overridesDir = projectState.overrides_dir ?? `${projectDir}\\overrides`;
 
   const payload = {
     project_dir: projectDir,
     enable_word_wrap: wordWrap,
+    force_default_menu: forceDefaultMenu,
     online_fallback: onlineFallback,
     compile_fallback: compileFallback,
   };
@@ -93,7 +104,7 @@ export function DeployView({ projectState, onDataChanged }: DeployViewProps) {
       const res = await api.deployRestore(projectDir);
       setLog(JSON.stringify(res, null, 2));
       setBanner({
-        msg: `Restored ${String(res.restored ?? 0)} original files and removed ${String(res.removed ?? 0)} added files.`,
+        msg: `Uninstalled translation: restored ${String(res.restored ?? 0)} original files and removed ${String(res.removed ?? 0)} added files.`,
         tone: "ok",
       });
       onDataChanged();
@@ -175,16 +186,31 @@ export function DeployView({ projectState, onDataChanged }: DeployViewProps) {
               <div className="mt-0.5 break-all font-mono-ui text-[12.5px] text-[var(--ink)]">
                 {projectState.project.game_path}
               </div>
+              <div className="mt-2 border-t border-[var(--hairline)] pt-2 text-[12px] text-[var(--body)]">
+                {!hasBackup
+                  ? "Not installed yet. Clicking 'Apply patch to game' automatically backs up original files so you can uninstall cleanly anytime."
+                  : patchInstalled
+                  ? `Translation installed (${backedUpFiles} original files backed up, ${addedFiles} added files tracked). Click 'Uninstall translation' to remove it and restore the original game.`
+                  : "Uninstalled (original game files restored). Your translations stay safely saved inside this project."}
+              </div>
             </div>
 
             {isRpgm && (
-              <div className="rounded-xl border border-[var(--card-border)] bg-[var(--input-well)] px-4 py-3.5 shadow-[var(--input-shadow)]">
+              <div className="flex flex-col gap-3.5 rounded-xl border border-[var(--card-border)] bg-[var(--input-well)] px-4 py-3.5 shadow-[var(--input-shadow)]">
                 <SettingSwitchRow
                   title="Auto-wrap long dialogue lines (recommended)"
                   description="Prevents translated text from overflowing outside RPG Maker dialogue boxes."
                   checked={wordWrap}
                   onChange={setWordWrap}
                 />
+                <div className="border-t border-[var(--hairline)] pt-3.5">
+                  <SettingSwitchRow
+                    title="Use default RPG Maker title and main menu (experimental)"
+                    description="Replaces custom picture-based title/main menus with standard RPG Maker text menus. Extra custom title buttons such as CG or Replay may be hidden while enabled."
+                    checked={forceDefaultMenu}
+                    onChange={setForceDefaultMenu}
+                  />
+                </div>
               </div>
             )}
 
@@ -234,6 +260,27 @@ export function DeployView({ projectState, onDataChanged }: DeployViewProps) {
               </div>
             )}
 
+            <div className="rounded-xl border border-[var(--card-border)] bg-[var(--input-well)] px-4 py-3 shadow-[var(--input-shadow)]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[12.5px] font-semibold text-[var(--ink)]">Custom UI image overrides</span>
+                  <span className="loka-badge h-[22px] border border-[var(--hairline)] bg-[var(--card)] font-mono-ui text-[11px] text-[var(--body)]">
+                    {overridesCount} {overridesCount === 1 ? "file" : "files"}
+                  </span>
+                </div>
+                {onOpenAssets && (
+                  <button type="button" onClick={onOpenAssets} className="loka-btn h-7 px-2.5 text-[12px]">
+                    <HugeiconsIcon icon={Image02Icon} size={13} strokeWidth={1.8} />
+                    <span>Open UI Assets</span>
+                  </button>
+                )}
+              </div>
+              <div className="mt-1 break-all font-mono-ui text-[11.5px] text-[var(--ink)]">{overridesDir}</div>
+              <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--muted)]">
+                Scan, extract, replace, or edit game UI images directly from the UI Assets tab (or via MCP). Files saved here are applied, backed up, exported to ZIP, and removed cleanly on Uninstall.
+              </p>
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--hairline)] pt-4">
               <div className="flex flex-wrap gap-2">
                 <button type="button" disabled={busy} onClick={runStage} className="loka-btn">
@@ -256,12 +303,13 @@ export function DeployView({ projectState, onDataChanged }: DeployViewProps) {
               </div>
               <button
                 type="button"
-                disabled={busy || !projectState.has_backup}
+                disabled={busy || !hasBackup}
                 onClick={() => setConfirmKind("restore")}
+                title="Remove added translation files and restore original game files"
                 className="loka-btn loka-btn-danger"
               >
-                <HugeiconsIcon icon={Rotate01Icon} size={14} strokeWidth={1.8} />
-                <span>Restore backup</span>
+                <HugeiconsIcon icon={Delete02Icon} size={14} strokeWidth={1.8} />
+                <span>Uninstall translation</span>
               </button>
             </div>
           </section>
@@ -290,9 +338,9 @@ export function DeployView({ projectState, onDataChanged }: DeployViewProps) {
 
       <ConfirmModal
         open={confirmKind === "restore"}
-        title="Restore original backup"
-        description={`Restore original game files in:\n${projectState.project.game_path}\n\nAdded plugin files will be removed.`}
-        confirmLabel="Restore backup"
+        title="Uninstall translation from game"
+        description={`Remove all added translation/plugin files and restore original game files in:\n${projectState.project.game_path}\n\nYour translations inside loka-tl will NOT be deleted.`}
+        confirmLabel="Uninstall translation"
         danger
         onCancel={() => setConfirmKind(null)}
         onConfirm={runRestore}

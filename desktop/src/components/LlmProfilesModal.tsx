@@ -9,6 +9,7 @@ import {
   EyeOffIcon,
 } from "@hugeicons/core-free-icons";
 import type { LlmProfile, ProviderOption, ProviderPreset } from "../types/loka";
+import { SelectDropdown } from "./SelectDropdown";
 
 interface LlmProfilesModalProps {
   open: boolean;
@@ -217,20 +218,14 @@ export function LlmProfilesModal({
                   />
                 </label>
 
-                <label className="flex flex-col gap-1.5">
+                <div className="flex flex-col gap-1.5">
                   <span className="text-[12px] font-medium text-[var(--muted)]">Provider type</span>
-                  <select
+                  <SelectDropdown
                     value={selected.provider}
-                    onChange={(e) => updateSelected({ provider: e.target.value })}
-                    className="loka-input"
-                  >
-                    {providerOptions.map((opt) => (
-                      <option key={opt.key} value={opt.key}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    options={providerOptions.map((opt) => ({ value: opt.key, label: opt.label }))}
+                    onChange={(val) => updateSelected({ provider: val })}
+                  />
+                </div>
 
                 <label className="flex flex-col gap-1.5">
                   <span className="text-[12px] font-medium text-[var(--muted)]">Model ID</span>

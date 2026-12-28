@@ -3,6 +3,7 @@ import {
   AlertCircleIcon,
   BookOpen01Icon,
   FolderOpenIcon,
+  Image02Icon,
   Moon02Icon,
   Rocket01Icon,
   SlidersHorizontalIcon,
@@ -26,6 +27,7 @@ const TABS: ReadonlyArray<{ id: TabId; label: string; icon: typeof FolderOpenIco
   { id: "translations", label: "Translations", icon: TranslateIcon },
   { id: "glossary", label: "Glossary", icon: BookOpen01Icon },
   { id: "ai", label: "AI & MCP", icon: SlidersHorizontalIcon },
+  { id: "assets", label: "UI Assets", icon: Image02Icon },
   { id: "deploy", label: "Deploy", icon: Rocket01Icon },
 ];
 

@@ -22,8 +22,12 @@
 
 | AI & MCP | Deploy |
 | --- | --- |
-| ![AI and MCP tab with Stage 1 Google Translate controls and Stage 2 lines per request, parallel workers, and request delay](desktop/public/Screenshot%202026-12-28%20095322.png) | ![Deploy tab with stage, apply, export ZIP, and restore backup actions](desktop/public/Screenshot%202026-12-28%20093338.png) |
-| Set Stage 1 language and workers, configure Stage 2 lines per request, parallel calls, and delay, switch saved LLM profiles, and restore snapshots. | Stage output first, install with automatic original-file backups, export a ZIP, or restore. |
+| ![AI and MCP tab with Stage 1 Google Translate controls and Stage 2 lines per request, parallel workers, and request delay](desktop/public/Screenshot%202026-12-28%20095322.png) | ![Deploy tab with stage, apply, export ZIP, uninstall translation, default RPG Maker menu toggle, and custom UI image overrides](desktop/public/Screenshot%202026-12-28%20093338.png) |
+| Set Stage 1 language and workers, configure Stage 2 lines per request, parallel calls, and delay, switch saved LLM profiles, and restore snapshots. | Stage output first, install with automatic backups, toggle default RPG Maker menus, link custom UI overrides, export a ZIP, or uninstall cleanly. |
+
+![UI Assets tab showing the full-width image gallery, status filter chips, selection mode, and quick triage actions](desktop/public/ui-assets-showcase.jpg)
+
+*UI Assets tab displaying a 6-column image gallery with `All`, `Unscanned`, `Skipped`, `Has text`, `Draft`, `Done`, and `Applied` filters, quick triage buttons, batch extraction, and AI scan/edit modals.*
 
 ![Stage 2 running in parallel with live chunk logs, MCP config, progress percentage, ETA, Pause, and Cancel](desktop/public/stage2-parallel-progress.png)
 

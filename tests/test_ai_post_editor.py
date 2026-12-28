@@ -630,6 +630,57 @@ class TestAiPostEditor(unittest.TestCase):
                 self.assertEqual(updated["エレノア・ヴァルディス"].target_term, "Eleanor Valdis")
                 self.assertEqual(updated["エレノア・ヴァルディス"].pronoun, "she/her")
 
+    def test_glossary_llm_parallel_workers_and_delay(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with ProjectDB(Path(tmp) / "project.db") as db:
+                pid = db.create_or_update_project(name="GlossPar", game_path=tmp, engine_type="rpgm_mz")
+                occs = [
+                    ExtractedOccurrence(f"セリフ{i}だ。", "Map001.json", f"e[{i}]", i)
+                    for i in range(12)
+                ]
+                db.upsert_extracted(pid, occs, engine_type="rpgm_mz")
+                calls: list[int] = []
+                lock = threading.Lock()
+
+                def fake_http(_u: str, _h: dict[str, str], _p: dict[str, Any], _t: int) -> dict[str, Any]:
+                    with lock:
+                        idx = len(calls) + 1
+                        calls.append(idx)
+                    return {
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": json.dumps(
+                                        {
+                                            "entries": [
+                                                {
+                                                    "source_term": f"用語{idx}",
+                                                    "target_term": f"Term{idx}",
+                                                    "category": "term",
+                                                    "pronoun": "",
+                                                    "notes": "",
+                                                }
+                                            ]
+                                        }
+                                    )
+                                }
+                            }
+                        ]
+                    }
+
+                res = extract_glossary_with_llm(
+                    db,
+                    pid,
+                    LlmClient(LlmConfig(provider="ollama"), http_transport=fake_http),
+                    batch_size=5,
+                    workers=2,
+                    request_delay=0.02,
+                )
+                self.assertEqual(len(calls), 3)
+                self.assertEqual(res["added"], 3)
+                self.assertEqual(res["errors"], [])
+                self.assertEqual(len(db.list_glossary(pid)), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

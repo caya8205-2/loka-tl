@@ -20,6 +20,7 @@ from loka.ai.providers import PROVIDER_PRESETS, LlmClient, LlmConfig
 from loka.bridge.server import RuntimeBridgeServer
 from loka.core.backup import BackupManager
 from loka.core.db import ProjectDB
+from loka.core.overrides import stage_overrides
 from loka.core.packager import package_zip
 from loka.mcp_server.server import LokaMcpServer, build_mcp_client_config
 from loka.translators.google_public import GooglePublicTranslator, build_batches
@@ -205,10 +206,16 @@ def _cmd_apply(args: argparse.Namespace) -> int:
             target_lang=project["target_lang"],
             backup_dir=backup_dir if backup_dir.is_dir() else None,
             enable_word_wrap=not args.no_word_wrap,
+            force_default_menu=args.force_default_menu,
             online_fallback=not args.no_online_fallback,
             bridge_url=args.bridge_url,
             compile_fallback=args.compile_fallback,
         )
+        ov_stats = stage_overrides(proj_root / "overrides", staging_dir)
+        stage_stats["overrides_applied"] = ov_stats["overrides_applied"]
+        stage_stats["override_files"] = ov_stats["override_files"]
+        if "files_written" in stage_stats and ov_stats["overrides_applied"]:
+            stage_stats["files_written"] = int(stage_stats["files_written"]) + ov_stats["overrides_applied"]
         result: dict[str, Any] = {"stage": stage_stats, "staging_dir": str(staging_dir)}
 
         if not args.stage_only:
@@ -262,10 +269,16 @@ def _cmd_export(args: argparse.Namespace) -> int:
             target_lang=project["target_lang"],
             backup_dir=backup_dir if backup_dir.is_dir() else None,
             enable_word_wrap=not args.no_word_wrap,
+            force_default_menu=args.force_default_menu,
             online_fallback=not args.no_online_fallback,
             bridge_url=args.bridge_url,
             compile_fallback=args.compile_fallback,
         )
+        ov_stats = stage_overrides(proj_root / "overrides", staging_dir)
+        stage_stats["overrides_applied"] = ov_stats["overrides_applied"]
+        stage_stats["override_files"] = ov_stats["override_files"]
+        if "files_written" in stage_stats and ov_stats["overrides_applied"]:
+            stage_stats["files_written"] = int(stage_stats["files_written"]) + ov_stats["overrides_applied"]
         readme = adapter.generate_readme(project["name"], stage_stats)
         out_zip = (
             Path(args.out).resolve()
@@ -574,6 +587,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_apply = sub.add_parser("apply", help="Stage and install patch into the game folder.")
     p_apply.add_argument("project_dir")
     p_apply.add_argument("--no-word-wrap", action="store_true")
+    p_apply.add_argument(
+        "--force-default-menu",
+        action="store_true",
+        help="Restore standard RPG Maker MV/MZ title and main menu text command windows.",
+    )
     p_apply.add_argument("--no-online-fallback", action="store_true")
     p_apply.add_argument("--bridge-url", default="")
     p_apply.add_argument("--compile-fallback", action="store_true")
@@ -588,6 +606,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("project_dir")
     p_exp.add_argument("--out", default="")
     p_exp.add_argument("--no-word-wrap", action="store_true")
+    p_exp.add_argument(
+        "--force-default-menu",
+        action="store_true",
+        help="Restore standard RPG Maker MV/MZ title and main menu text command windows.",
+    )
     p_exp.add_argument("--no-online-fallback", action="store_true")
     p_exp.add_argument("--bridge-url", default="")
     p_exp.add_argument("--compile-fallback", action="store_true")

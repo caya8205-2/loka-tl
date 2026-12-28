@@ -7,6 +7,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from typing import Any
 
 from loka.ai.providers import LlmClient
@@ -247,6 +248,8 @@ def extract_glossary_with_llm(
     *,
     sample_limit: int = 160,
     batch_size: int = 40,
+    workers: int = 1,
+    request_delay: float = 0.0,
     pause_event: threading.Event | None = None,
     cancel_event: threading.Event | None = None,
     progress_cb: ProgressFn | None = None,
@@ -261,8 +264,12 @@ def extract_glossary_with_llm(
     if not samples:
         return {"sampled": 0, "added": 0, "updated_pronouns": 0, "skipped_existing": 0, "cancelled": False}
 
-    step = max(10, int(batch_size))
+    step = max(5, min(100, int(batch_size or 40)))
     chunks = [samples[i : i + step] for i in range(0, len(samples), step)]
+    max_workers = max(1, min(8, int(workers or 1)))
+    delay_sec = max(0.0, min(60.0, float(request_delay or 0.0)))
+    pacing_lock = threading.Lock()
+    next_slot = [0.0]
 
     added = 0
     updated_pronouns = 0
@@ -283,14 +290,32 @@ def extract_glossary_with_llm(
         '"pronoun": "she/her|he/him|they/them|", "notes": "brief reason"}]}'
     )
 
-    for idx, chunk in enumerate(chunks, start=1):
+    def _wait_paused() -> bool:
         while pause_event is not None and pause_event.is_set():
             if cancel_event is not None and cancel_event.is_set():
-                break
+                return True
             time.sleep(0.1)
-        if cancel_event is not None and cancel_event.is_set():
-            cancelled = True
-            break
+        return bool(cancel_event is not None and cancel_event.is_set())
+
+    def _run_batch(chunk: list[dict[str, Any]]) -> tuple[str, Any]:
+        if _wait_paused():
+            return "cancelled", None
+        if delay_sec > 0:
+            with pacing_lock:
+                slot = max(time.monotonic(), next_slot[0])
+                next_slot[0] = slot + delay_sec
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    return "cancelled", None
+                if pause_event is not None and pause_event.is_set():
+                    time.sleep(0.1)
+                    continue
+                remaining = slot - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(0.05, remaining))
+        if _wait_paused():
+            return "cancelled", None
         payload_items = [
             {
                 "speaker": r["speaker"],
@@ -307,70 +332,106 @@ def extract_glossary_with_llm(
         )
         try:
             resp = client.complete_json(system_prompt, user_prompt, cancel_event=cancel_event)
-            raw_entries = resp.get("entries")
-            if raw_entries is None:
-                raw_entries = resp.get("edits")
-            if not isinstance(raw_entries, list):
-                raise ValueError("LLM response missing 'entries' list")
-
-            for item in raw_entries:
-                if not isinstance(item, dict):
-                    continue
-                src = str(item.get("source_term", "")).strip()
-                dst = str(item.get("target_term", "")).strip()
-                if not src or not dst:
-                    continue
-                cat = str(item.get("category", "term")).strip().lower()
-                if cat not in _VALID_CATEGORIES:
-                    cat = "term"
-                pronoun = str(item.get("pronoun", "")).strip()
-                notes = str(item.get("notes", "")).strip()
-
-                prev = existing_map.get(src)
-                if prev is None:
-                    db.upsert_glossary(project_id, src, dst, category=cat, pronoun=pronoun, notes=notes)
-                    existing_map = {g.source_term: g for g in db.list_glossary(project_id)}
-                    added += 1
-                elif not prev.target_term or (not prev.pronoun and pronoun):
-                    # Preserve non-empty user/MTL target_term; fill missing target or pronoun.
-                    new_target = prev.target_term or dst
-                    new_pronoun = prev.pronoun or pronoun
-                    new_notes = (
-                        notes
-                        if prev.notes == _OFFLINE_NOTE and notes
-                        else (prev.notes or notes)
-                    )
-                    db.upsert_glossary(
-                        project_id,
-                        prev.source_term,
-                        new_target,
-                        category=prev.category,
-                        pronoun=new_pronoun,
-                        notes=new_notes,
-                    )
-                    existing_map = {g.source_term: g for g in db.list_glossary(project_id)}
-                    if not prev.target_term and dst:
-                        updated_targets += 1
-                    if not prev.pronoun and pronoun:
-                        updated_pronouns += 1
-                else:
-                    skipped_existing += 1
+            return "ok", resp
         except RequestCancelledError:
-            cancelled = True
-            break
+            return "cancelled", None
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"batch {idx}: {exc}")
+            return "error", exc
 
-        if cancel_event is not None and cancel_event.is_set():
-            cancelled = True
-            break
+    next_idx = 0
+    done = 0
+    pending: dict[Future[tuple[str, Any]], int] = {}
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        while next_idx < len(chunks) or pending:
+            while len(pending) < max_workers and next_idx < len(chunks) and not cancelled:
+                if pause_event is not None and pause_event.is_set():
+                    if pending:
+                        break
+                    if _wait_paused():
+                        cancelled = True
+                        break
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    break
+                batch_idx = next_idx + 1
+                chunk = chunks[next_idx]
+                next_idx += 1
+                pending[pool.submit(_run_batch, chunk)] = batch_idx
 
-        if progress_cb is not None:
-            progress_cb(
-                idx,
-                len(chunks),
-                f"Glossary scan {idx}/{len(chunks)}: added={added} pronouns={updated_pronouns}",
-            )
+            if not pending:
+                break
+
+            finished, _ = wait(list(pending.keys()), timeout=0.15, return_when=FIRST_COMPLETED)
+            for fut in finished:
+                batch_idx = pending.pop(fut)
+                status, payload = fut.result()
+                if status == "cancelled":
+                    cancelled = True
+                    continue
+                done += 1
+                if status == "error":
+                    errors.append(f"batch {batch_idx}: {payload}")
+                else:
+                    raw_entries = payload.get("entries")
+                    if raw_entries is None:
+                        raw_entries = payload.get("edits")
+                    if not isinstance(raw_entries, list):
+                        errors.append(f"batch {batch_idx}: LLM response missing 'entries' list")
+                    else:
+                        # All SQLite writes stay on the main thread.
+                        for item in raw_entries:
+                            if not isinstance(item, dict):
+                                continue
+                            src = str(item.get("source_term", "")).strip()
+                            dst = str(item.get("target_term", "")).strip()
+                            if not src or not dst:
+                                continue
+                            cat = str(item.get("category", "term")).strip().lower()
+                            if cat not in _VALID_CATEGORIES:
+                                cat = "term"
+                            pronoun = str(item.get("pronoun", "")).strip()
+                            notes = str(item.get("notes", "")).strip()
+
+                            prev = existing_map.get(src)
+                            if prev is None:
+                                db.upsert_glossary(project_id, src, dst, category=cat, pronoun=pronoun, notes=notes)
+                                existing_map = {g.source_term: g for g in db.list_glossary(project_id)}
+                                added += 1
+                            elif not prev.target_term or (not prev.pronoun and pronoun):
+                                new_target = prev.target_term or dst
+                                new_pronoun = prev.pronoun or pronoun
+                                new_notes = (
+                                    notes
+                                    if prev.notes == _OFFLINE_NOTE and notes
+                                    else (prev.notes or notes)
+                                )
+                                db.upsert_glossary(
+                                    project_id,
+                                    prev.source_term,
+                                    new_target,
+                                    category=prev.category,
+                                    pronoun=new_pronoun,
+                                    notes=new_notes,
+                                )
+                                existing_map = {g.source_term: g for g in db.list_glossary(project_id)}
+                                if not prev.target_term and dst:
+                                    updated_targets += 1
+                                if not prev.pronoun and pronoun:
+                                    updated_pronouns += 1
+                            else:
+                                skipped_existing += 1
+
+                if progress_cb is not None:
+                    progress_cb(
+                        done,
+                        len(chunks),
+                        f"Glossary scan {done}/{len(chunks)}: added={added} pronouns={updated_pronouns}",
+                    )
+
+            if cancelled:
+                for fut in pending:
+                    fut.cancel()
+                break
 
     return {
         "sampled": len(samples),

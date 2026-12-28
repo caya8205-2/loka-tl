@@ -5,9 +5,12 @@ from __future__ import annotations
 import hmac
 import json
 import mimetypes
+import os
 import re
 import secrets
 import shutil
+import subprocess
+import sys
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,6 +21,19 @@ from loka import __version__
 from loka.adapters.detector import detect_game, get_adapter
 from loka.adapters.unity_mono import UnityMonoAdapter
 from loka.ai.glossary_extractor import extract_glossary_offline, extract_glossary_with_llm
+from loka.ai.image_editor import (
+    batch_ai_edit_ui_images,
+    clear_overlay_regions,
+    clear_queued_on_draft,
+    edit_image_native_ai,
+    edit_image_vision_overlay,
+    list_ui_images_enriched,
+    load_overlay_regions,
+    render_text_overlay,
+    save_overlay_regions,
+    scan_ui_images_with_vision,
+    set_ui_images_review,
+)
 from loka.ai.post_editor import AiPostEditor
 from loka.ai.providers import PROVIDER_PRESETS, LlmClient, LlmConfig
 from loka.bridge.server import RuntimeBridgeServer
@@ -25,6 +41,18 @@ from loka.cli.main import _slugify
 from loka.core.backup import BackupManager
 from loka.core.db import ProjectDB
 from loka.core.masking import validate_unmasked_tags
+from loka.core.overrides import (
+    accept_draft_image,
+    discard_draft_image,
+    list_overrides,
+    load_decrypted_image_bytes,
+    make_thumbnail_bytes,
+    prepare_ui_image,
+    remove_override,
+    save_draft_image,
+    save_image_override,
+    stage_overrides,
+)
 from loka.core.packager import package_zip
 from loka.mcp_server.server import build_mcp_client_config
 from loka.server.jobs import JobManager
@@ -94,13 +122,19 @@ def _build_project_state(proj_root: Path, bridge: RuntimeBridgeServer | None) ->
     finally:
         db.close()
     bridge_running = bool(bridge is not None and bridge.is_running)
+    bak_status = BackupManager.get_status(proj_root / "backup")
+    ov_list = list_overrides(proj_root)
     return {
         "project_dir": str(proj_root),
         "project": project,
         "stats": stats,
         "context_files": context_files,
         "revisions": revisions,
-        "has_backup": (proj_root / "backup" / "manifest.json").is_file(),
+        "has_backup": bak_status["has_backup"],
+        "patch_installed": bak_status["patch_installed"],
+        "backup_summary": bak_status,
+        "overrides_count": len(ov_list),
+        "overrides_dir": str(proj_root / "overrides"),
         "bridge_running": bridge_running,
         "bridge_url": bridge.url if bridge_running and bridge is not None else "",
     }
@@ -162,6 +196,41 @@ def _save_zip_tk(default_name: str, initial_dir: str = "") -> str:
         )
     finally:
         root.destroy()
+
+
+def _pick_image_tk(initial_dir: str = "") -> str:
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+    except ImportError as exc:
+        raise RuntimeError("Native file dialog is unavailable in this Python environment.") from exc
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
+    try:
+        return (
+            filedialog.askopenfilename(
+                initialdir=initial_dir or str(Path.cwd()),
+                filetypes=[
+                    ("UI images", "*.png *.jpg *.jpeg *.webp *.rpgmvp *.png_"),
+                    ("All files", "*.*"),
+                ],
+                title="Select replacement image",
+            )
+            or ""
+        )
+    finally:
+        root.destroy()
+
+
+def _open_folder_os(folder: Path) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        os.startfile(str(folder))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(folder)])
+    else:
+        subprocess.Popen(["xdg-open", str(folder)])
 
 
 class _ApiError(Exception):
@@ -268,10 +337,21 @@ class LokaApiServer:
                     raise _ApiError(400, "JSON body must be an object")
                 return parsed
 
-            def _check_auth(self, path: str) -> bool:
+            def _send_bytes(self, status: int, data: bytes, content_type: str) -> None:
+                self.send_response(status)
+                self._apply_cors()
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+
+            def _check_auth(self, path: str, query: dict[str, list[str]] | None = None) -> bool:
                 if not parent.token or path == "/api/health":
                     return True
                 supplied = self.headers.get("X-Loka-Token", "")
+                if not supplied and query is not None and path == "/api/assets/image-preview":
+                    supplied = parent._qstr(query, "token")
                 if not hmac.compare_digest(supplied, parent.token):
                     self._send_json(401, {"error": "Unauthorized"})
                     return False
@@ -287,6 +367,22 @@ class LokaApiServer:
                         self._send_static(path)
                         return
                     self._send_json(405, {"error": "Method not allowed"})
+                    return
+
+                if method == "GET" and path == "/api/assets/image-preview":
+                    if not self._check_auth(path, query):
+                        return
+                    try:
+                        data, mime = parent._serve_image_preview(query)
+                        self._send_bytes(200, data, mime)
+                    except _ApiError as exc:
+                        self._send_json(exc.status, {"error": exc.message})
+                    except FileNotFoundError as exc:
+                        self._send_json(404, {"error": str(exc)})
+                    except ValueError as exc:
+                        self._send_json(400, {"error": str(exc)})
+                    except Exception as exc:  # noqa: BLE001
+                        self._send_json(500, {"error": str(exc)})
                     return
 
                 if not self._check_auth(path):
@@ -373,6 +469,30 @@ class LokaApiServer:
                     return self._bridge
             return None
 
+    def _serve_image_preview(self, query: dict[str, list[str]]) -> tuple[bytes, str]:
+        raw_dir = self._qstr(query, "project_dir").strip()
+        rel_path = self._qstr(query, "path").strip()
+        source = self._qstr(query, "source", "original").strip() or "original"
+        thumb = self._qstr(query, "thumb", "0").strip().lower() in ("1", "true", "yes")
+        if not raw_dir or not rel_path:
+            raise _ApiError(400, "project_dir and path query parameters are required.")
+        proj_root, db, project = _open_project_db(raw_dir)
+        try:
+            game_path = project["game_path"]
+            engine_type = project["engine_type"]
+        finally:
+            db.close()
+        raw, mime = load_decrypted_image_bytes(
+            proj_root,
+            game_path,
+            engine_type,
+            rel_path,
+            source=source,
+        )
+        if thumb:
+            return make_thumbnail_bytes(raw, mime, max_side=320)
+        return raw, mime
+
     def _route(
         self,
         method: str,
@@ -425,6 +545,8 @@ class LokaApiServer:
                     str(body.get("initial_dir", "")),
                 )
             }
+        if method == "POST" and path == "/api/dialogs/pick-image":
+            return {"path": _pick_image_tk(str(body.get("initial_dir", "")))}
 
         # Jobs
         if method == "GET" and path == "/api/jobs/current":
@@ -658,6 +780,9 @@ class LokaApiServer:
             pid = project["id"]
             db.close()
             profile = get_active_profile(body.get("profile_id") or None)
+            batch_size = max(5, min(100, int(body.get("batch_size", 40) or 40)))
+            workers = max(1, min(8, int(body.get("workers", 1) or 1)))
+            request_delay = max(0.0, min(60.0, float(body.get("request_delay", 0.0) or 0.0)))
             client = LlmClient(
                 LlmConfig(
                     provider=profile["provider"],
@@ -673,6 +798,9 @@ class LokaApiServer:
                         gdb,
                         pid,
                         client,
+                        batch_size=batch_size,
+                        workers=workers,
+                        request_delay=request_delay,
                         pause_event=pause_ev,
                         cancel_event=cancel_ev,
                         progress_cb=lambda done, total, msg: emit(done, total, msg),
@@ -682,7 +810,10 @@ class LokaApiServer:
                 "glossary_ai",
                 f"AI glossary scan ({profile['name']})",
                 run_gloss,
-                initial_log=f"Scanning dialogue with {profile['name']}...",
+                initial_log=(
+                    f"Scanning dialogue with {profile['name']} "
+                    f"(lines/req={batch_size}, parallel={workers}, delay={request_delay:g}s)..."
+                ),
             )
 
         # Stage 1 MTL
@@ -852,10 +983,16 @@ class LokaApiServer:
                     target_lang=project["target_lang"],
                     backup_dir=backup_dir if backup_dir.is_dir() else None,
                     enable_word_wrap=bool(body.get("enable_word_wrap", True)),
+                    force_default_menu=bool(body.get("force_default_menu", False)),
                     online_fallback=bool(body.get("online_fallback", True)),
                     bridge_url=bridge_url,
                     compile_fallback=bool(body.get("compile_fallback", False)),
                 )
+                ov_stats = stage_overrides(proj_root / "overrides", staging_dir)
+                stage_stats["overrides_applied"] = ov_stats["overrides_applied"]
+                stage_stats["override_files"] = ov_stats["override_files"]
+                if "files_written" in stage_stats and ov_stats["overrides_applied"]:
+                    stage_stats["files_written"] = int(stage_stats["files_written"]) + ov_stats["overrides_applied"]
                 if path == "/api/deploy/stage":
                     return {"stage": stage_stats, "staging_dir": str(staging_dir)}
                 if path == "/api/deploy/apply":
@@ -891,8 +1028,11 @@ class LokaApiServer:
 
         if method == "POST" and path == "/api/deploy/restore":
             raw_dir = str(body.get("project_dir", "")).strip()
-            proj_root, _, project = _open_project_db(raw_dir)
-            return BackupManager.restore_backup(project["game_path"], proj_root / "backup")
+            proj_root, db, project = _open_project_db(raw_dir)
+            try:
+                return BackupManager.restore_backup(project["game_path"], proj_root / "backup")
+            finally:
+                db.close()
 
         if method == "POST" and path == "/api/deploy/sync-runtime":
             raw_dir = str(body.get("project_dir", "")).strip()
@@ -922,5 +1062,356 @@ class LokaApiServer:
                 self._bridge = bridge
                 self._bridge_project_dir = str(proj_root)
                 return {"running": True, "url": url}
+
+        # UI Assets & AI Image Editor
+        if method == "GET" and path == "/api/assets/images":
+            raw_dir = self._qstr(query, "project_dir").strip()
+            subdir = self._qstr(query, "subdir").strip()
+            search = self._qstr(query, "search").strip()
+            filter_mode = self._qstr(query, "filter", "all").strip() or "all"
+            limit = max(1, min(500, int(self._qstr(query, "limit", "60") or 60)))
+            offset = max(0, int(self._qstr(query, "offset", "0") or 0))
+            proj_root, db, project = _open_project_db(raw_dir)
+            try:
+                game_path = project["game_path"]
+                engine_type = project["engine_type"]
+            finally:
+                db.close()
+            return list_ui_images_enriched(
+                proj_root,
+                game_path,
+                engine_type,
+                subdir=subdir,
+                search=search,
+                filter_mode=filter_mode,
+                limit=limit,
+                offset=offset,
+            )
+
+        if method == "POST" and path == "/api/assets/extract":
+            raw_dir = str(body.get("project_dir", "")).strip()
+            proj_root, db, project = _open_project_db(raw_dir)
+            try:
+                game_path = project["game_path"]
+                engine_type = project["engine_type"]
+            finally:
+                db.close()
+            req_paths = body.get("relative_paths")
+            from_override = bool(body.get("from_override", False))
+            if isinstance(req_paths, list) and req_paths:
+                targets = [str(p) for p in req_paths[:200] if str(p).strip()]
+            else:
+                listing = list_ui_images_enriched(
+                    proj_root,
+                    game_path,
+                    engine_type,
+                    subdir=str(body.get("subdir", "")).strip(),
+                    search=str(body.get("search", "")).strip(),
+                    filter_mode=str(body.get("filter", "all")).strip() or "all",
+                    limit=200,
+                    offset=0,
+                )
+                targets = [str(x["relative_path"]) for x in listing["items"]]
+            files: list[dict[str, Any]] = []
+            for rel in targets:
+                info = prepare_ui_image(
+                    proj_root,
+                    game_path,
+                    engine_type,
+                    rel,
+                    from_override=from_override,
+                )
+                files.append(info)
+            return {
+                "extracted_count": len(files),
+                "inspect_dir": str(proj_root / "ui_inspect"),
+                "files": files,
+            }
+
+        if method == "POST" and path == "/api/assets/open-folder":
+            raw_dir = str(body.get("project_dir", "")).strip()
+            kind = str(body.get("kind", "inspect")).strip().lower()
+            if kind not in ("inspect", "overrides"):
+                raise _ApiError(400, "Folder kind must be 'inspect' or 'overrides'.")
+            proj_root, db, _project = _open_project_db(raw_dir)
+            db.close()
+            target = proj_root / ("ui_inspect" if kind == "inspect" else "overrides")
+            _open_folder_os(target)
+            return {"opened": str(target)}
+
+        if method == "POST" and path == "/api/assets/replace":
+            raw_dir = str(body.get("project_dir", "")).strip()
+            rel_path = str(body.get("relative_path", "")).strip()
+            source_file = str(body.get("source_file", "")).strip()
+            if not rel_path or not source_file:
+                raise _ApiError(400, "relative_path and source_file are required.")
+            proj_root, db, project = _open_project_db(raw_dir)
+            try:
+                game_path = project["game_path"]
+                engine_type = project["engine_type"]
+            finally:
+                db.close()
+            info = save_image_override(proj_root, game_path, engine_type, rel_path, source_file)
+            discard_draft_image(proj_root, rel_path)
+            set_ui_images_review(proj_root, [rel_path], "done")
+            return {**info, "overrides_count": len(list_overrides(proj_root))}
+
+        if method == "DELETE" and path == "/api/assets/override":
+            raw_dir = str(body.get("project_dir", "")).strip()
+            rel_path = str(body.get("relative_path", "")).strip()
+            if not rel_path:
+                raise _ApiError(400, "relative_path is required.")
+            proj_root, db, _project = _open_project_db(raw_dir)
+            db.close()
+            deleted = remove_override(proj_root, rel_path)
+            return {"deleted": deleted, "overrides_count": len(list_overrides(proj_root))}
+
+        if method == "POST" and path == "/api/assets/scan-text":
+            raw_dir = str(body.get("project_dir", "")).strip()
+            proj_root, db, project = _open_project_db(raw_dir)
+            try:
+                game_path = project["game_path"]
+                engine_type = project["engine_type"]
+                source_lang = project["source_lang"]
+            finally:
+                db.close()
+            profile = get_active_profile(body.get("profile_id") or None)
+            model_override = str(body.get("model_override", "")).strip()
+            subdir = str(body.get("subdir", "")).strip()
+            raw_paths = body.get("relative_paths")
+            relative_paths = (
+                [str(p) for p in raw_paths if str(p).strip()]
+                if isinstance(raw_paths, list) and raw_paths
+                else None
+            )
+            rescan = bool(body.get("rescan", False))
+            workers = max(1, min(8, int(body.get("workers", 2) or 2)))
+            request_delay = max(0.0, min(60.0, float(body.get("request_delay", 0.0) or 0.0)))
+            client = LlmClient(
+                LlmConfig(
+                    provider=profile["provider"],
+                    model=model_override or profile["model"],
+                    base_url=profile["base_url"],
+                    api_key=profile["api_key"],
+                    timeout=90,
+                )
+            )
+
+            def run_scan(emit: Any, pause_ev: threading.Event, cancel_ev: threading.Event) -> dict[str, Any]:
+                return scan_ui_images_with_vision(
+                    proj_root,
+                    game_path,
+                    engine_type,
+                    source_lang,
+                    client,
+                    subdir=subdir,
+                    relative_paths=relative_paths,
+                    rescan=rescan,
+                    workers=workers,
+                    request_delay=request_delay,
+                    pause_event=pause_ev,
+                    cancel_event=cancel_ev,
+                    progress_cb=lambda done, total, msg: emit(done, total, msg),
+                )
+
+            used_model = model_override or profile["model"] or profile["name"]
+            scope_note = f"{len(relative_paths)} selected" if relative_paths else "UI image scan"
+            return self.jobs.start(
+                "assets_scan",
+                f"{scope_note} ({used_model})",
+                run_scan,
+                initial_log=(
+                    f"Scanning UI images with {profile['name']} "
+                    f"(parallel={workers}, delay={request_delay:g}s)..."
+                ),
+            )
+
+        if method == "POST" and path == "/api/assets/review":
+            raw_dir = str(body.get("project_dir", "")).strip()
+            rel_paths = body.get("relative_paths")
+            review_status = str(body.get("review_status", "")).strip().lower()
+            if not isinstance(rel_paths, list) or not rel_paths:
+                raise _ApiError(400, "relative_paths list is required.")
+            proj_root, db, project = _open_project_db(raw_dir)
+            try:
+                game_path = project["game_path"]
+                engine_type = project["engine_type"]
+            finally:
+                db.close()
+            res = set_ui_images_review(proj_root, [str(p) for p in rel_paths], review_status)
+            listing = list_ui_images_enriched(proj_root, game_path, engine_type, limit=1, offset=0)
+            return {**res, "counts": listing["counts"]}
+
+        if method == "GET" and path == "/api/assets/regions":
+            raw_dir = self._qstr(query, "project_dir").strip()
+            rel_path = self._qstr(query, "path").strip()
+            if not rel_path:
+                raise _ApiError(400, "path query parameter is required.")
+            proj_root, db, _project = _open_project_db(raw_dir)
+            db.close()
+            return {"relative_path": rel_path, "regions": load_overlay_regions(proj_root, rel_path)}
+
+        if method == "POST" and path == "/api/assets/ai-edit-batch":
+            raw_dir = str(body.get("project_dir", "")).strip()
+            rel_paths = body.get("relative_paths")
+            mode = str(body.get("mode", "native")).strip().lower()
+            if not isinstance(rel_paths, list) or not rel_paths:
+                raise _ApiError(400, "Select at least one image first.")
+            if mode not in ("native", "overlay"):
+                raise _ApiError(400, "mode must be 'native' or 'overlay'.")
+            proj_root, db, project = _open_project_db(raw_dir)
+            try:
+                game_path = project["game_path"]
+                engine_type = project["engine_type"]
+                source_lang = project["source_lang"]
+                target_lang = project["target_lang"]
+            finally:
+                db.close()
+            profile = get_active_profile(body.get("profile_id") or None)
+            model_override = str(body.get("model_override", "")).strip()
+            instruction = str(body.get("instruction", "")).strip()
+            workers = max(1, min(3, int(body.get("workers", 1) or 1)))
+            clean_paths = [str(p).strip() for p in rel_paths if str(p).strip()]
+            client = LlmClient(
+                LlmConfig(
+                    provider=profile["provider"],
+                    model=model_override or profile["model"],
+                    base_url=profile["base_url"],
+                    api_key=profile["api_key"],
+                    timeout=180 if mode == "native" else 90,
+                )
+            )
+
+            def run_batch(emit: Any, pause_ev: threading.Event, cancel_ev: threading.Event) -> dict[str, Any]:
+                return batch_ai_edit_ui_images(
+                    proj_root,
+                    game_path,
+                    engine_type,
+                    clean_paths,
+                    source_lang,
+                    target_lang,
+                    client,
+                    mode=mode,
+                    instruction=instruction,
+                    workers=workers,
+                    pause_event=pause_ev,
+                    cancel_event=cancel_ev,
+                    progress_cb=lambda done, total, msg: emit(done, total, msg),
+                )
+
+            used_model = model_override or profile["model"] or profile["name"]
+            return self.jobs.start(
+                "assets_edit",
+                f"AI image edit: {len(clean_paths)} ({used_model})",
+                run_batch,
+                initial_log=f"Editing {len(clean_paths)} selected image(s) with {used_model} ({mode})...",
+            )
+
+        if method == "POST" and path == "/api/assets/ai-edit":
+            raw_dir = str(body.get("project_dir", "")).strip()
+            rel_path = str(body.get("relative_path", "")).strip()
+            mode = str(body.get("mode", "native")).strip().lower()
+            if not rel_path:
+                raise _ApiError(400, "relative_path is required.")
+            if mode not in ("native", "overlay"):
+                raise _ApiError(400, "mode must be 'native' or 'overlay'.")
+            proj_root, db, project = _open_project_db(raw_dir)
+            try:
+                game_path = project["game_path"]
+                engine_type = project["engine_type"]
+                source_lang = project["source_lang"]
+                target_lang = project["target_lang"]
+            finally:
+                db.close()
+            profile = get_active_profile(body.get("profile_id") or None)
+            model_override = str(body.get("model_override", "")).strip()
+            instruction = str(body.get("instruction", "")).strip()
+            use_override = bool(body.get("use_override", False))
+            client = LlmClient(
+                LlmConfig(
+                    provider=profile["provider"],
+                    model=model_override or profile["model"],
+                    base_url=profile["base_url"],
+                    api_key=profile["api_key"],
+                    timeout=180 if mode == "native" else 90,
+                )
+            )
+            if mode == "native":
+                return edit_image_native_ai(
+                    proj_root,
+                    game_path,
+                    engine_type,
+                    rel_path,
+                    source_lang,
+                    target_lang,
+                    client,
+                    instruction=instruction,
+                    use_override=use_override,
+                )
+            return edit_image_vision_overlay(
+                proj_root,
+                game_path,
+                engine_type,
+                rel_path,
+                source_lang,
+                target_lang,
+                client,
+                instruction=instruction,
+                use_override=use_override,
+            )
+
+        if method == "POST" and path == "/api/assets/render-overlay":
+            raw_dir = str(body.get("project_dir", "")).strip()
+            rel_path = str(body.get("relative_path", "")).strip()
+            regions = body.get("regions")
+            use_override = bool(body.get("use_override", False))
+            if not rel_path or not isinstance(regions, list):
+                raise _ApiError(400, "relative_path and regions list are required.")
+            proj_root, db, project = _open_project_db(raw_dir)
+            try:
+                game_path = project["game_path"]
+                engine_type = project["engine_type"]
+            finally:
+                db.close()
+            orig_bytes, _mime = load_decrypted_image_bytes(
+                proj_root,
+                game_path,
+                engine_type,
+                rel_path,
+                source="override" if use_override else "original",
+            )
+            saved_regions = save_overlay_regions(proj_root, rel_path, regions)
+            draft_png = render_text_overlay(orig_bytes, saved_regions)
+            draft_path = save_draft_image(proj_root, rel_path, draft_png)
+            clear_queued_on_draft(proj_root, rel_path)
+            return {"relative_path": rel_path, "draft_path": str(draft_path), "regions": saved_regions}
+
+        if method == "POST" and path == "/api/assets/accept-draft":
+            raw_dir = str(body.get("project_dir", "")).strip()
+            rel_path = str(body.get("relative_path", "")).strip()
+            if not rel_path:
+                raise _ApiError(400, "relative_path is required.")
+            proj_root, db, project = _open_project_db(raw_dir)
+            try:
+                game_path = project["game_path"]
+                engine_type = project["engine_type"]
+            finally:
+                db.close()
+            info = accept_draft_image(proj_root, game_path, engine_type, rel_path)
+            set_ui_images_review(proj_root, [rel_path], "done")
+            return {**info, "overrides_count": len(list_overrides(proj_root))}
+
+        if method == "DELETE" and path == "/api/assets/draft":
+            raw_dir = str(body.get("project_dir", "")).strip()
+            rel_path = str(body.get("relative_path", "")).strip()
+            if not rel_path:
+                raise _ApiError(400, "relative_path is required.")
+            clear_regions_flag = bool(body.get("clear_regions", True))
+            proj_root, db, _project = _open_project_db(raw_dir)
+            db.close()
+            discarded = discard_draft_image(proj_root, rel_path)
+            if clear_regions_flag:
+                clear_overlay_regions(proj_root, rel_path)
+            return {"discarded": discarded}
 
         raise _ApiError(404, f"Unknown API route: {method} {path}")

@@ -4,17 +4,23 @@ import {
   Delete02Icon,
   FloppyDiskIcon,
   Search01Icon,
+  SlidersHorizontalIcon,
   SparklesIcon,
 } from "@hugeicons/core-free-icons";
 import { api } from "../api/client";
 import { ConfirmModal } from "../components/ConfirmModal";
+import { LlmProfilesModal } from "../components/LlmProfilesModal";
+import { NumberInput } from "../components/NumberInput";
+import { SelectDropdown } from "../components/SelectDropdown";
 import { StatusBanner } from "../components/StatusBanner";
-import type { GlossaryEntry, JobSnapshot, ProjectState } from "../types/loka";
+import type { AppSettings, GlossaryEntry, JobSnapshot, LlmProfile, ProjectState } from "../types/loka";
 
 interface GlossaryViewProps {
   projectState: ProjectState | null;
+  settings: AppSettings;
   refreshToken: number;
   job: JobSnapshot;
+  onSettingsUpdated: (next: AppSettings) => void;
   onJobStarted: (snapshot: JobSnapshot) => void;
   onDataChanged: () => void;
 }
@@ -95,8 +101,10 @@ function normalizeCategory(raw: string): GlossaryCategory {
 
 export function GlossaryView({
   projectState,
+  settings,
   refreshToken,
   job,
+  onSettingsUpdated,
   onJobStarted,
   onDataChanged,
 }: GlossaryViewProps) {
@@ -109,8 +117,35 @@ export function GlossaryView({
   const [pronoun, setPronoun] = useState("");
   const [notes, setNotes] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const [scanModalOpen, setScanModalOpen] = useState(false);
+  const [profilesModalOpen, setProfilesModalOpen] = useState(false);
+  const [scanProfileId, setScanProfileId] = useState(settings.active_profile_id);
+  const [scanBatchSize, setScanBatchSize] = useState(40);
+  const [scanWorkers, setScanWorkers] = useState(1);
+  const [scanDelaySec, setScanDelaySec] = useState(0);
   const [banner, setBanner] = useState<{ msg: string; tone: "info" | "ok" | "error" } | null>(null);
   const targetInputRef = useRef<HTMLInputElement | null>(null);
+
+  const selectedProfile =
+    settings.llm_profiles.find((p) => p.id === scanProfileId) ?? settings.llm_profiles[0];
+  const selectedPreset = selectedProfile ? settings.provider_presets[selectedProfile.provider] : undefined;
+  const selectedProviderLabel =
+    settings.provider_options.find((o) => o.key === selectedProfile?.provider)?.label ??
+    selectedProfile?.provider ??
+    "";
+
+  useEffect(() => {
+    setScanProfileId(settings.active_profile_id);
+  }, [settings.active_profile_id]);
+
+  useEffect(() => {
+    if (!scanModalOpen || profilesModalOpen) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setScanModalOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [scanModalOpen, profilesModalOpen]);
 
   const projectDir = projectState?.project_dir ?? "";
   const isScanningAi =
@@ -220,13 +255,26 @@ export function GlossaryView({
     }
   };
 
+  const handleSaveProfiles = async (profiles: LlmProfile[], activeId: string) => {
+    const updated = await api.saveLlmProfiles(profiles, activeId);
+    onSettingsUpdated(updated);
+    setScanProfileId(updated.active_profile_id);
+  };
+
   const handleScanAi = async () => {
     if (!projectDir) return;
+    setScanModalOpen(false);
     try {
-      const snap = await api.scanGlossaryAi(projectDir);
+      const snap = await api.scanGlossaryAi({
+        project_dir: projectDir,
+        profile_id: selectedProfile?.id || scanProfileId || undefined,
+        batch_size: scanBatchSize,
+        workers: scanWorkers,
+        request_delay: scanDelaySec,
+      });
       onJobStarted(snap);
       setBanner({
-        msg: "Scanning dialogue with your active AI model to detect names, pronouns, and terms...",
+        msg: `Scanning dialogue with ${selectedProfile?.name ?? "active AI model"} (lines/req=${scanBatchSize}, parallel=${scanWorkers}, delay=${scanDelaySec}s)...`,
         tone: "info",
       });
     } catch (err) {
@@ -289,7 +337,12 @@ export function GlossaryView({
             <HugeiconsIcon icon={Search01Icon} size={15} strokeWidth={1.8} />
             <span>Scan names (offline)</span>
           </button>
-          <button type="button" onClick={handleScanAi} disabled={anyJobBusy} className="loka-btn loka-btn-primary">
+          <button
+            type="button"
+            onClick={() => setScanModalOpen(true)}
+            disabled={anyJobBusy}
+            className="loka-btn loka-btn-primary"
+          >
             <HugeiconsIcon icon={SparklesIcon} size={15} strokeWidth={1.8} />
             <span>
               {isScanningAi && job.status === "cancelling"
@@ -472,18 +525,12 @@ export function GlossaryView({
             <label htmlFor="glossary-category" className="text-[12px] font-medium text-[var(--muted)]">
               Category
             </label>
-            <select
+            <SelectDropdown
               id="glossary-category"
               value={category}
-              onChange={(e) => handleCategoryChange(e.target.value as GlossaryCategory)}
-              className="loka-input"
-            >
-              {CATEGORY_ORDER.map((c) => (
-                <option key={c} value={c}>
-                  {CATEGORY_META[c].label}
-                </option>
-              ))}
-            </select>
+              options={CATEGORY_ORDER.map((c) => ({ value: c, label: CATEGORY_META[c].label }))}
+              onChange={(val) => handleCategoryChange(val as GlossaryCategory)}
+            />
             <p className="text-[12px] leading-snug text-[var(--muted)]">{meta.hint}</p>
           </div>
 
@@ -585,6 +632,130 @@ export function GlossaryView({
         danger
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => deleteTarget && handleDelete(deleteTarget)}
+      />
+
+      {scanModalOpen && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+          onMouseDown={(ev) => {
+            if (ev.target === ev.currentTarget) setScanModalOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="glossary-scan-title"
+            className="flex w-full max-w-lg flex-col gap-4 rounded-2xl border border-[var(--card-border)] bg-[var(--card)] p-5 shadow-[var(--modal-shadow)]"
+          >
+            <div>
+              <h2 id="glossary-scan-title" className="text-[16px] font-semibold text-[var(--ink)]">
+                Auto-detect glossary with AI
+              </h2>
+              <p className="mt-1 text-[12.5px] text-[var(--body)]">
+                Pick the model and request pacing before scanning game dialogue for names, pronouns, and terms.
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[12px] font-medium text-[var(--muted)]">Provider profile</span>
+              <div className="flex items-center gap-2">
+                <SelectDropdown
+                  size="sm"
+                  ariaLabel="Glossary scan provider profile"
+                  value={selectedProfile?.id ?? ""}
+                  options={settings.llm_profiles.map((p) => {
+                    const label = p.model && !p.name.includes(p.model) ? `${p.name} (${p.model})` : p.name;
+                    return { value: p.id, label };
+                  })}
+                  onChange={(val) => setScanProfileId(val)}
+                  className="h-9 flex-1 text-[13px]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setProfilesModalOpen(true)}
+                  className="loka-btn h-9 shrink-0 px-3 text-[12.5px]"
+                >
+                  <HugeiconsIcon icon={SlidersHorizontalIcon} size={14} strokeWidth={1.8} />
+                  <span>Providers</span>
+                </button>
+              </div>
+              <div className="truncate rounded-lg border border-[var(--hairline)] bg-[var(--input-well)] px-2.5 py-1.5 font-mono-ui text-[11px] text-[var(--body)]">
+                {selectedProviderLabel} | model: {selectedProfile?.model || selectedProfile?.name || "no model"} |{" "}
+                {selectedProfile?.base_url || selectedPreset?.default_base_url || "default endpoint"}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[12px] font-medium text-[var(--muted)]">Lines per request</span>
+                <NumberInput
+                  min={5}
+                  max={100}
+                  step={5}
+                  value={scanBatchSize}
+                  ariaLabel="Glossary lines per request"
+                  onChange={(val) => setScanBatchSize(Math.max(5, Math.min(100, val || 5)))}
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[12px] font-medium text-[var(--muted)]">Parallel requests</span>
+                <NumberInput
+                  min={1}
+                  max={8}
+                  step={1}
+                  value={scanWorkers}
+                  ariaLabel="Glossary parallel requests"
+                  onChange={(val) => setScanWorkers(Math.max(1, Math.min(8, val || 1)))}
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[12px] font-medium text-[var(--muted)]">Request delay</span>
+                <NumberInput
+                  min={0}
+                  max={60}
+                  step={0.5}
+                  suffix="s"
+                  value={scanDelaySec}
+                  ariaLabel="Glossary request delay in seconds"
+                  onChange={(val) => setScanDelaySec(Math.max(0, Math.min(60, val)))}
+                />
+              </div>
+            </div>
+
+            <p className="text-[12px] leading-relaxed text-[var(--muted)]">
+              Lines per request packs multiple sampled lines into one call (25-40 uses fewer requests). Parallel requests sends multiple calls at once; Request delay adds a gap between calls for strict rate limits.
+            </p>
+
+            <div className="flex items-center justify-end gap-2 border-t border-[var(--hairline)] pt-3">
+              <button
+                type="button"
+                onClick={() => setScanModalOpen(false)}
+                className="loka-btn h-9 px-3.5 text-[12.5px]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={anyJobBusy}
+                onClick={handleScanAi}
+                className="loka-btn loka-btn-primary h-9 px-4 text-[12.5px]"
+              >
+                <HugeiconsIcon icon={SparklesIcon} size={15} strokeWidth={1.9} />
+                <span>Start AI scan</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <LlmProfilesModal
+        open={profilesModalOpen}
+        profiles={settings.llm_profiles}
+        activeId={scanProfileId}
+        providerOptions={settings.provider_options}
+        providerPresets={settings.provider_presets}
+        onClose={() => setProfilesModalOpen(false)}
+        onSave={handleSaveProfiles}
       />
       </div>
     </div>

@@ -11,6 +11,7 @@ from loka.core.models import (
     STATUS_MTL_DONE,
     ExtractedOccurrence,
 )
+from loka.core.overrides import decrypt_rpgm_image, encrypt_rpgm_image
 from loka.mcp_server.server import LokaMcpServer, build_mcp_client_config
 
 
@@ -74,7 +75,7 @@ class TestMcpServer(unittest.TestCase):
                 lines = [json.loads(ln) for ln in out_buf.getvalue().splitlines() if ln.strip()]
                 # notifications/initialized produces no response
                 self.assertEqual([ln["id"] for ln in lines], [1, 2, 3, 4])
-                self.assertEqual(len(lines[2]["result"]["tools"]), 10)
+                self.assertEqual(len(lines[2]["result"]["tools"]), 15)
                 self.assertEqual(lines[3]["error"]["code"], -32601)
 
                 # Agent workflow tools
@@ -157,6 +158,80 @@ class TestMcpServer(unittest.TestCase):
                 cfg = build_mcp_client_config(proj_dir)
                 self.assertIn("loka-tl", cfg["mcpServers"])
                 self.assertIn("loka.mcp_server", cfg["mcpServers"]["loka-tl"]["args"])
+            finally:
+                server.close()
+
+    def test_mcp_ui_image_overrides_plain_and_encrypted_rpgm(self) -> None:
+        key_hex = "00112233445566778899aabbccddeeff"
+        key_bytes = bytes.fromhex(key_hex)
+        png_orig = b"\x89PNG\r\n\x1a\n" + b"ORIGINAL_IMAGE_DATA_0123456789"
+        png_edit = b"\x89PNG\r\n\x1a\n" + b"EDITED_ENGLISH_IMAGE_0123456789"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game_dir = root / "game"
+            proj_dir = root / "proj"
+            (game_dir / "data").mkdir(parents=True)
+            (game_dir / "img" / "pictures").mkdir(parents=True)
+            proj_dir.mkdir(parents=True)
+            (game_dir / "data" / "System.json").write_text(
+                json.dumps({"gameTitle": "Demo", "encryptionKey": key_hex}),
+                encoding="utf-8",
+            )
+            (game_dir / "img" / "pictures" / "status_ui.png").write_bytes(png_orig)
+            (game_dir / "img" / "pictures" / "cg_menu.png_").write_bytes(
+                encrypt_rpgm_image(png_orig, key_bytes)
+            )
+            edited_file = root / "edited_cg.png"
+            edited_file.write_bytes(png_edit)
+
+            with ProjectDB(proj_dir / "project.db") as db:
+                db.create_or_update_project(name="MZ", game_path=game_dir, engine_type="rpgm_mz")
+
+            server = LokaMcpServer(proj_dir)
+            try:
+                listed = self._call(server, 1, "list_ui_images")
+                self.assertEqual(listed["total"], 2)
+                by_rel = {item["relative_path"]: item for item in listed["items"]}
+                self.assertFalse(by_rel["img/pictures/status_ui.png"]["encrypted"])
+                self.assertTrue(by_rel["img/pictures/cg_menu.png_"]["encrypted"])
+
+                inspected = self._call(
+                    server,
+                    2,
+                    "prepare_ui_image",
+                    {"relative_path": "img/pictures/cg_menu.png_"},
+                )
+                inspect_path = Path(inspected["inspect_path"])
+                self.assertTrue(inspect_path.is_file())
+                self.assertEqual(inspect_path.suffix, ".png")
+                self.assertEqual(inspect_path.read_bytes(), png_orig)
+
+                saved = self._call(
+                    server,
+                    3,
+                    "save_image_override",
+                    {
+                        "relative_path": "img/pictures/cg_menu.png_",
+                        "source_file": str(edited_file),
+                    },
+                )
+                self.assertTrue(saved["encrypted"])
+                ov_path = Path(saved["override_path"])
+                self.assertEqual(decrypt_rpgm_image(ov_path.read_bytes(), key_bytes), png_edit)
+
+                ov_list = self._call(server, 4, "list_overrides")
+                self.assertEqual(len(ov_list["overrides"]), 1)
+                self.assertEqual(ov_list["overrides"][0]["relative_path"], "img/pictures/cg_menu.png_")
+
+                removed = self._call(
+                    server,
+                    5,
+                    "remove_override",
+                    {"relative_path": "img/pictures/cg_menu.png_"},
+                )
+                self.assertTrue(removed["deleted"])
+                self.assertEqual(self._call(server, 6, "list_overrides")["overrides"], [])
             finally:
                 server.close()
 

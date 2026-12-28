@@ -56,6 +56,41 @@ _WORD_WRAP_ASSET = (
     / "Loka_MessageWrap.js"
 )
 
+_DEFAULT_MENU_ASSET = (
+    Path(__file__).resolve().parent.parent
+    / "runtime_assets"
+    / "rpgm_mv"
+    / "Loka_DefaultMenu.js"
+)
+
+_PLUGIN_NAME_NORM_RE = re.compile(r"[^a-z0-9]+")
+_CUSTOM_MENU_UI_PLUGINS: frozenset[str] = frozenset(
+    {
+        "mogtitlecommands",
+        "mogtittlecommands",
+        "mogtitlepicturecom",
+        "mogtittlepicturecom",
+        "mogscenemenu",
+        "mogscenemenufilerename",
+        "titlepicturecom",
+        "titlecommandpicture",
+        "titlepicturecommands",
+        "srdtitlecommandcustomizer",
+        "galvcustomtitle",
+        "galvtitlepicturecom",
+        "dktitlepicturecommands",
+        "dktoolstitlepicturecommands",
+        "pkdtitlepicturecom",
+        "menupicturecom",
+    }
+)
+
+
+def _is_custom_menu_ui_plugin(name: Any) -> bool:
+    if not isinstance(name, str) or not name:
+        return False
+    return _PLUGIN_NAME_NORM_RE.sub("", name.lower()) in _CUSTOM_MENU_UI_PLUGINS
+
 
 def _compact_json(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
@@ -362,6 +397,7 @@ class RpgmMvAdapter(EngineAdapter):
         source_lang: str = "ja",
         backup_dir: Path | str | None = None,
         enable_word_wrap: bool = True,
+        force_default_menu: bool = False,
         **options: Any,
     ) -> dict[str, Any]:
         game_root = Path(game_dir).resolve()
@@ -534,11 +570,15 @@ class RpgmMvAdapter(EngineAdapter):
                 _write_json(out_data / "System.json", sys_data)
                 files_written += 1
 
-        # 5. Optional generic word-wrap JS plugin
+        # 5. Optional generic JS plugins (word-wrap and default menu fallback)
         word_wrap_enabled = False
+        default_menu_enabled = False
+        disabled_menu_plugins: list[str] = []
         js_rel = self._rel("js")
         plugins_js_src = resolve_source(f"{js_rel}/plugins.js")
-        if enable_word_wrap and plugins_js_src.is_file() and _WORD_WRAP_ASSET.is_file():
+        want_wrap = bool(enable_word_wrap and _WORD_WRAP_ASSET.is_file())
+        want_menu = bool(force_default_menu and _DEFAULT_MENU_ASSET.is_file())
+        if (want_wrap or want_menu) and plugins_js_src.is_file():
             raw_js = plugins_js_src.read_text(encoding="utf-8-sig")
             match = _PLUGINS_JS_RE.match(raw_js)
             if not match:
@@ -546,51 +586,96 @@ class RpgmMvAdapter(EngineAdapter):
             prefix, body, suffix = match.group(1), match.group(2), match.group(3)
             plugins = json.loads(body)
 
-            existing = next((p for p in plugins if isinstance(p, dict) and p.get("name") == "Loka_MessageWrap"), None)
-            if existing is None:
-                plugins.append(
-                    {
-                        "name": "Loka_MessageWrap",
-                        "status": True,
-                        "description": "Generic escape-aware word-wrap for Window_Message and optional Window_Help auto-fit.",
-                        "parameters": {
-                            "LeftMarginNoFace": "24",
-                            "RightMargin": "24",
-                            "EnableHelpAutoFit": "true",
-                        },
-                    }
-                )
-            else:
-                existing["status"] = True
-
             out_js_dir = stage_root / Path(*js_rel.split("/"))
             out_plugins_dir = out_js_dir / "plugins"
             out_plugins_dir.mkdir(parents=True, exist_ok=True)
+
+            if want_wrap:
+                existing_wrap = next(
+                    (p for p in plugins if isinstance(p, dict) and p.get("name") == "Loka_MessageWrap"),
+                    None,
+                )
+                if existing_wrap is None:
+                    plugins.append(
+                        {
+                            "name": "Loka_MessageWrap",
+                            "status": True,
+                            "description": "Generic escape-aware word-wrap for Window_Message and optional Window_Help auto-fit.",
+                            "parameters": {
+                                "LeftMarginNoFace": "24",
+                                "RightMargin": "24",
+                                "EnableHelpAutoFit": "true",
+                            },
+                        }
+                    )
+                else:
+                    existing_wrap["status"] = True
+                shutil.copy2(_WORD_WRAP_ASSET, out_plugins_dir / "Loka_MessageWrap.js")
+                files_written += 1
+                word_wrap_enabled = True
+
+            if want_menu:
+                # Disable known picture/custom-layout title & menu plugins so their update hooks do not crash or hide the window.
+                for p in plugins:
+                    if isinstance(p, dict) and p.get("status") and _is_custom_menu_ui_plugin(p.get("name")):
+                        p["status"] = False
+                        disabled_menu_plugins.append(str(p["name"]))
+                # Always place Loka_DefaultMenu last so it wraps custom title/menu plugins safely.
+                plugins = [
+                    p for p in plugins if not (isinstance(p, dict) and p.get("name") == "Loka_DefaultMenu")
+                ]
+                plugins.append(
+                    {
+                        "name": "Loka_DefaultMenu",
+                        "status": True,
+                        "description": "Restore standard RPG Maker MV/MZ title and main menu command windows.",
+                        "parameters": {
+                            "RestoreTitleMenu": "true",
+                            "RestoreInGameMenu": "true",
+                        },
+                    }
+                )
+                shutil.copy2(_DEFAULT_MENU_ASSET, out_plugins_dir / "Loka_DefaultMenu.js")
+                files_written += 1
+                default_menu_enabled = True
+
             lines = [_compact_json(p) for p in plugins]
             out_plugins_js = prefix + "[\n" + ",\n".join(lines) + "\n]" + suffix
             with (out_js_dir / "plugins.js").open("w", encoding="utf-8", newline="") as fh:
                 fh.write(out_plugins_js)
-            shutil.copy2(_WORD_WRAP_ASSET, out_plugins_dir / "Loka_MessageWrap.js")
-            files_written += 2
-            word_wrap_enabled = True
+            files_written += 1
 
         return {
             "files_written": files_written,
             "strings_replaced": strings_replaced,
             "missing_count": len(missing),
             "word_wrap_enabled": word_wrap_enabled,
+            "force_default_menu": default_menu_enabled,
+            "disabled_menu_plugins": disabled_menu_plugins,
         }
 
     def generate_readme(self, project_name: str, stats: Mapping[str, Any]) -> str:
         word_wrap = "Included (`www/js/plugins/Loka_MessageWrap.js`)" if stats.get("word_wrap_enabled") else "Disabled"
+        default_menu = (
+            "Enabled (`www/js/plugins/Loka_DefaultMenu.js`)"
+            if stats.get("force_default_menu")
+            else "Disabled"
+        )
+        overrides_line = (
+            f"- Custom asset overrides: {stats.get('overrides_applied', 0)}\n"
+            if stats.get("overrides_applied", 0)
+            else ""
+        )
         return (
-            f"# {project_name} — Translation Patch\n\n"
+            f"# {project_name} - Translation Patch\n\n"
             f"Generated by **loka-tl** for RPG Maker MV (NW.js).\n\n"
             f"## Summary\n\n"
             f"- Files patched: {stats.get('files_written', 0)}\n"
             f"- Strings replaced: {stats.get('strings_replaced', 0)}\n"
             f"- Missing strings: {stats.get('missing_count', 0)}\n"
-            f"- Word-wrap plugin: {word_wrap}\n\n"
+            f"- Word-wrap plugin: {word_wrap}\n"
+            f"- Default menu fallback: {default_menu}\n"
+            f"{overrides_line}\n"
             f"## Install\n\n"
             f"1. Back up your game's `www/` folder first.\n"
             f"2. Extract this archive into the game folder (the folder containing `Game.exe` / `nw.exe` and `www/`).\n"

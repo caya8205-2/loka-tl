@@ -1,16 +1,20 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open as tauriOpen, save as tauriSave } from "@tauri-apps/plugin-dialog";
 import type {
+  AiImageEditResult,
   AppSettings,
   DetectionResult,
   DryRunResult,
   GlossaryEntry,
   JobSnapshot,
   LlmProfile,
+  OverlayRegion,
   ProjectState,
   RunPrefs,
   ThemeMode,
   TranslationUnit,
+  UiImageReviewStatus,
+  UiImagesResponse,
   UnitsResponse,
 } from "../types/loka";
 
@@ -113,6 +117,42 @@ export async function pickSaveZip(defaultName: string, initialDir = ""): Promise
   return out.path || "";
 }
 
+export async function pickImageFile(initialDir = ""): Promise<string> {
+  if (isTauri()) {
+    const res = await tauriOpen({
+      directory: false,
+      multiple: false,
+      defaultPath: initialDir || undefined,
+      filters: [{ name: "UI images", extensions: ["png", "jpg", "jpeg", "webp", "rpgmvp", "png_"] }],
+    });
+    return typeof res === "string" ? res : "";
+  }
+  const out = await request<{ path: string }>("POST", "/api/dialogs/pick-image", { initial_dir: initialDir });
+  return out.path || "";
+}
+
+export function getAssetPreviewUrl(
+  projectDir: string,
+  relativePath: string,
+  source: "original" | "override" | "draft",
+  thumb = false,
+  cacheBust = 0
+): string {
+  const qs = new URLSearchParams({
+    project_dir: projectDir,
+    path: relativePath,
+    source,
+    thumb: thumb ? "1" : "0",
+  });
+  if (apiToken) {
+    qs.set("token", apiToken);
+  }
+  if (cacheBust > 0) {
+    qs.set("v", String(cacheBust));
+  }
+  return `${apiBase}/api/assets/image-preview?${qs.toString()}`;
+}
+
 export const api = {
   getSettings: () => request<AppSettings>("GET", "/api/settings"),
   setTheme: (theme: ThemeMode) => request<AppSettings>("PUT", "/api/settings/theme", { theme }),
@@ -182,8 +222,13 @@ export const api = {
       "/api/glossary/scan-offline",
       { project_dir }
     ),
-  scanGlossaryAi: (project_dir: string, profile_id?: string) =>
-    request<JobSnapshot>("POST", "/api/glossary/scan-ai", { project_dir, profile_id }),
+  scanGlossaryAi: (payload: {
+    project_dir: string;
+    profile_id?: string;
+    batch_size?: number;
+    workers?: number;
+    request_delay?: number;
+  }) => request<JobSnapshot>("POST", "/api/glossary/scan-ai", payload),
 
   runMtl: (payload: { project_dir: string; workers: number; limit: number; retranslate: boolean }) =>
     request<JobSnapshot>("POST", "/api/mtl/run", payload),
@@ -214,12 +259,14 @@ export const api = {
   deployStage: (payload: {
     project_dir: string;
     enable_word_wrap: boolean;
+    force_default_menu?: boolean;
     online_fallback: boolean;
     compile_fallback: boolean;
   }) => request<Record<string, unknown>>("POST", "/api/deploy/stage", payload),
   deployApply: (payload: {
     project_dir: string;
     enable_word_wrap: boolean;
+    force_default_menu?: boolean;
     online_fallback: boolean;
     compile_fallback: boolean;
   }) => request<Record<string, unknown>>("POST", "/api/deploy/apply", payload),
@@ -229,6 +276,7 @@ export const api = {
     project_dir: string;
     out_path?: string;
     enable_word_wrap: boolean;
+    force_default_menu?: boolean;
     online_fallback: boolean;
     compile_fallback: boolean;
   }) => request<{ zip_path: string; size_bytes: number; stage: Record<string, unknown> }>(
@@ -244,6 +292,115 @@ export const api = {
     ),
   toggleBridge: (project_dir: string) =>
     request<{ running: boolean; url: string }>("POST", "/api/deploy/bridge/toggle", { project_dir }),
+
+  listUiImages: (params: {
+    project_dir: string;
+    subdir?: string;
+    search?: string;
+    filter?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const qs = new URLSearchParams({ project_dir: params.project_dir });
+    if (params.subdir) qs.set("subdir", params.subdir);
+    if (params.search) qs.set("search", params.search);
+    if (params.filter) qs.set("filter", params.filter);
+    if (params.limit) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    return request<UiImagesResponse>("GET", `/api/assets/images?${qs.toString()}`);
+  },
+  extractUiImages: (payload: {
+    project_dir: string;
+    relative_paths?: string[];
+    subdir?: string;
+    search?: string;
+    filter?: string;
+    from_override?: boolean;
+  }) =>
+    request<{ extracted_count: number; inspect_dir: string; files: Array<{ relative_path: string; inspect_path: string }> }>(
+      "POST",
+      "/api/assets/extract",
+      payload
+    ),
+  openAssetsFolder: (project_dir: string, kind: "inspect" | "overrides") =>
+    request<{ opened: string }>("POST", "/api/assets/open-folder", { project_dir, kind }),
+  replaceUiImage: (project_dir: string, relative_path: string, source_file: string) =>
+    request<{ relative_path: string; override_path: string; encrypted: boolean; overrides_count: number }>(
+      "POST",
+      "/api/assets/replace",
+      { project_dir, relative_path, source_file }
+    ),
+  removeUiOverride: (project_dir: string, relative_path: string) =>
+    request<{ deleted: boolean; overrides_count: number }>("DELETE", "/api/assets/override", {
+      project_dir,
+      relative_path,
+    }),
+  scanUiImages: (payload: {
+    project_dir: string;
+    profile_id?: string;
+    model_override?: string;
+    subdir?: string;
+    relative_paths?: string[];
+    rescan?: boolean;
+    workers?: number;
+    request_delay?: number;
+  }) => request<JobSnapshot>("POST", "/api/assets/scan-text", payload),
+  setUiImagesReview: (
+    project_dir: string,
+    relative_paths: string[],
+    review_status: UiImageReviewStatus
+  ) =>
+    request<{ updated: number; review_status: UiImageReviewStatus; counts: UiImagesResponse["counts"] }>(
+      "POST",
+      "/api/assets/review",
+      { project_dir, relative_paths, review_status }
+    ),
+  getUiRegions: (project_dir: string, relative_path: string) =>
+    request<{ relative_path: string; regions: OverlayRegion[] }>(
+      "GET",
+      `/api/assets/regions?project_dir=${encodeURIComponent(project_dir)}&path=${encodeURIComponent(relative_path)}`
+    ),
+  aiEditUiImage: (payload: {
+    project_dir: string;
+    relative_path: string;
+    mode: "native" | "overlay";
+    profile_id?: string;
+    model_override?: string;
+    instruction?: string;
+    use_override?: boolean;
+  }) => request<AiImageEditResult>("POST", "/api/assets/ai-edit", payload),
+  aiEditUiImagesBatch: (payload: {
+    project_dir: string;
+    relative_paths: string[];
+    mode: "native" | "overlay";
+    profile_id?: string;
+    model_override?: string;
+    instruction?: string;
+    workers?: number;
+  }) => request<JobSnapshot>("POST", "/api/assets/ai-edit-batch", payload),
+  renderUiOverlay: (payload: {
+    project_dir: string;
+    relative_path: string;
+    regions: OverlayRegion[];
+    use_override?: boolean;
+  }) =>
+    request<{ relative_path: string; draft_path: string; regions: OverlayRegion[] }>(
+      "POST",
+      "/api/assets/render-overlay",
+      payload
+    ),
+  acceptUiDraft: (project_dir: string, relative_path: string) =>
+    request<{ relative_path: string; override_path: string; encrypted: boolean; overrides_count: number }>(
+      "POST",
+      "/api/assets/accept-draft",
+      { project_dir, relative_path }
+    ),
+  discardUiDraft: (project_dir: string, relative_path: string, clear_regions = true) =>
+    request<{ discarded: boolean }>("DELETE", "/api/assets/draft", {
+      project_dir,
+      relative_path,
+      clear_regions,
+    }),
 
   getCurrentJob: () => request<JobSnapshot>("GET", "/api/jobs/current"),
   pauseJob: () => request<JobSnapshot>("POST", "/api/jobs/pause"),

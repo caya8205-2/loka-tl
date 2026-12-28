@@ -3,6 +3,7 @@ import { api, initClient } from "./api/client";
 import { JobFooterBar } from "./components/JobFooterBar";
 import { TopNav } from "./components/TopNav";
 import { AiMcpView } from "./views/AiMcpView";
+import { AssetsView } from "./views/AssetsView";
 import { DeployView } from "./views/DeployView";
 import { GlossaryView } from "./views/GlossaryView";
 import { ProjectView } from "./views/ProjectView";
@@ -25,7 +26,7 @@ const IDLE_JOB: JobSnapshot = {
   seq: 0,
 };
 
-const TAB_ORDER: TabId[] = ["project", "translations", "glossary", "ai", "deploy"];
+const TAB_ORDER: TabId[] = ["project", "translations", "glossary", "ai", "assets", "deploy"];
 
 export default function App() {
   const [ready, setReady] = useState(false);
@@ -84,7 +85,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
-      if ((ev.ctrlKey || ev.metaKey) && ev.key >= "1" && ev.key <= "5") {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key >= "1" && ev.key <= "6") {
         ev.preventDefault();
         setActiveTab(TAB_ORDER[Number(ev.key) - 1]);
       }
@@ -254,8 +255,10 @@ export default function App() {
         {activeTab === "glossary" && (
           <GlossaryView
             projectState={projectState}
+            settings={settings}
             refreshToken={refreshToken}
             job={job}
+            onSettingsUpdated={setSettings}
             onJobStarted={applyJobSnapshot}
             onDataChanged={() => refreshProjectState()}
           />
@@ -275,15 +278,27 @@ export default function App() {
             onJumpToStatus={handleJumpToStatus}
           />
         )}
+        {activeTab === "assets" && (
+          <AssetsView
+            projectState={projectState}
+            settings={settings}
+            job={job}
+            refreshToken={refreshToken}
+            onSettingsUpdated={setSettings}
+            onJobStarted={applyJobSnapshot}
+            onDataChanged={() => refreshProjectState()}
+          />
+        )}
         {activeTab === "deploy" && (
           <DeployView
             projectState={projectState}
             onDataChanged={() => refreshProjectState()}
+            onOpenAssets={() => setActiveTab("assets")}
           />
         )}
       </main>
 
-      {(activeTab === "ai" || activeTab === "glossary" || isJobActive) && (
+      {(activeTab === "ai" || activeTab === "glossary" || activeTab === "assets" || isJobActive) && (
         <JobFooterBar job={job} onPauseToggle={handlePauseToggle} onCancel={handleCancelJob} />
       )}
     </div>

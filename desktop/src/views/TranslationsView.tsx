@@ -12,6 +12,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { api } from "../api/client";
 import { DiffView } from "../components/DiffView";
+import { SelectDropdown } from "../components/SelectDropdown";
 import { StatusBanner } from "../components/StatusBanner";
 import type { ProjectState, TranslationUnit, UnitStatus } from "../types/loka";
 import { formatStatus, STATUS_LABELS } from "../types/loka";
@@ -224,37 +225,39 @@ export function TranslationsView({
       {banner && <StatusBanner message={banner.msg} tone={banner.tone} onDismiss={() => setBanner(null)} />}
 
       <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
-        <select
+        <SelectDropdown
           value={contextFile}
-          onChange={(e) => {
-            setContextFile(e.target.value);
+          ariaLabel="Filter by scene file"
+          options={[
+            { value: "", label: "All scene files" },
+            ...projectState.context_files.map((cf) => ({
+              value: cf.context_file,
+              label: `${cf.context_file} (${cf.occurrence_count})`,
+            })),
+          ]}
+          onChange={(val) => {
+            setContextFile(val);
             setOffset(0);
           }}
-          className="loka-input w-full sm:w-56"
-        >
-          <option value="">All scene files</option>
-          {projectState.context_files.map((cf) => (
-            <option key={cf.context_file} value={cf.context_file}>
-              {cf.context_file} ({cf.occurrence_count})
-            </option>
-          ))}
-        </select>
+          className="w-full shrink-0 sm:w-56"
+        />
 
-        <select
+        <SelectDropdown
           value={statusFilter}
-          onChange={(e) => {
-            setStatusFilter(e.target.value);
+          ariaLabel="Filter by translation status"
+          options={[
+            { value: "", label: "All statuses" },
+            ...(Object.keys(STATUS_LABELS) as UnitStatus[]).map((st) => ({
+              value: st,
+              label: `${STATUS_LABELS[st]} (${(projectState.stats.by_status[st] ?? 0).toLocaleString()})`,
+            })),
+          ]}
+          onChange={(val) => {
+            setStatusFilter(val);
             setOffset(0);
           }}
-          className="loka-input w-full sm:w-52"
-        >
-          <option value="">All statuses</option>
-          {(Object.keys(STATUS_LABELS) as UnitStatus[]).map((st) => (
-            <option key={st} value={st}>
-              {STATUS_LABELS[st]} ({(projectState.stats.by_status[st] ?? 0).toLocaleString()})
-            </option>
-          ))}
-        </select>
+          className="w-full shrink-0 sm:w-52"
+        />
 
         <div className="relative min-w-0 flex-1">
           <HugeiconsIcon

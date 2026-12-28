@@ -86,6 +86,7 @@ class BackupManager:
             installed_count += 1
 
         manifest["updated_at"] = now
+        manifest["installed"] = True
         manifest_path.write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2),
             encoding="utf-8",
@@ -151,4 +152,33 @@ class BackupManager:
             except OSError:
                 pass
 
+        manifest["installed"] = False
+        manifest["restored_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        manifest_path.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
         return {"restored": restored, "removed": removed}
+
+    @classmethod
+    def get_status(cls, backup_dir: Path | str) -> dict[str, Any]:
+        """Return backup presence and whether the translation patch is currently installed."""
+        manifest_path = Path(backup_dir).resolve() / cls.MANIFEST_NAME
+        if not manifest_path.is_file():
+            return {
+                "has_backup": False,
+                "patch_installed": False,
+                "backed_up_files": 0,
+                "added_files": 0,
+            }
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        entries: dict[str, dict[str, Any]] = manifest.get("entries", {})
+        added_files = sum(1 for v in entries.values() if v.get("added"))
+        backed_up_files = len(entries) - added_files
+        return {
+            "has_backup": True,
+            "patch_installed": bool(manifest.get("installed", bool(entries))),
+            "backed_up_files": backed_up_files,
+            "added_files": added_files,
+        }

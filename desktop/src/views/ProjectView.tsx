@@ -7,6 +7,7 @@ import {
   Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { api, pickFolder } from "../api/client";
+import { SelectDropdown } from "../components/SelectDropdown";
 import { StatusBanner } from "../components/StatusBanner";
 import type { DetectionResult, ProjectState, UnitStatus } from "../types/loka";
 import { SOURCE_LANGUAGES, TARGET_LANGUAGES } from "../types/loka";
@@ -228,26 +229,22 @@ export function ProjectView({
                   className="loka-input"
                 />
               </label>
-              <label className="flex flex-col gap-1.5">
+              <div className="flex flex-col gap-1.5">
                 <span className="text-[12px] font-medium text-[var(--muted)]">Source language</span>
-                <select value={sourceLang} onChange={(e) => setSourceLang(e.target.value)} className="loka-input">
-                  {SOURCE_LANGUAGES.map((l) => (
-                    <option key={l.code} value={l.code}>
-                      {l.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="flex flex-col gap-1.5">
+                <SelectDropdown
+                  value={sourceLang}
+                  options={SOURCE_LANGUAGES.map((l) => ({ value: l.code, label: l.label }))}
+                  onChange={(val) => setSourceLang(val)}
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
                 <span className="text-[12px] font-medium text-[var(--muted)]">Target language</span>
-                <select value={targetLang} onChange={(e) => setTargetLang(e.target.value)} className="loka-input">
-                  {TARGET_LANGUAGES.map((l) => (
-                    <option key={l.code} value={l.code}>
-                      {l.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                <SelectDropdown
+                  value={targetLang}
+                  options={TARGET_LANGUAGES.map((l) => ({ value: l.code, label: l.label }))}
+                  onChange={(val) => setTargetLang(val)}
+                />
+              </div>
             </div>
             <p className="-mt-2 text-[12px] text-[var(--muted)]">
               These languages apply when creating a new project. To change the active project&apos;s language, use Stage 1 in the AI &amp; MCP tab.

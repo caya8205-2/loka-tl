@@ -321,28 +321,290 @@ class TestServerApiAndSettings(unittest.TestCase):
                     self.assertEqual(st, 200)
                     self.assertIn("loka-tl", mcp["mcpServers"])
 
-                    # Deploy stage & export ZIP
+                    # Create a custom UI image override and verify force_default_menu + override roundtrip
+                    ov_file = proj_dir / "overrides" / "www" / "img" / "pictures" / "menu_btn.png"
+                    ov_file.parent.mkdir(parents=True, exist_ok=True)
+                    ov_file.write_bytes(b"PATCHED_BTN")
+                    orig_pic = game_dir / "www" / "img" / "pictures" / "menu_btn.png"
+                    orig_pic.parent.mkdir(parents=True, exist_ok=True)
+                    orig_pic.write_bytes(b"ORIGINAL_BTN")
+
+                    # Deploy stage, apply, restore & export ZIP (verify patch status transitions)
+                    st, pre_state = _http_json(
+                        f"{base_url}/api/projects/state?project_dir={urllib.parse.quote(str(proj_dir))}",
+                        token=tok,
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertFalse(pre_state["has_backup"])
+                    self.assertFalse(pre_state["patch_installed"])
+                    self.assertEqual(pre_state["overrides_count"], 1)
+
                     st, staged = _http_json(
                         f"{base_url}/api/deploy/stage",
                         method="POST",
-                        body={"project_dir": str(proj_dir)},
+                        body={"project_dir": str(proj_dir), "force_default_menu": True},
                         token=tok,
                     )
                     self.assertEqual(st, 200)
                     self.assertGreater(staged["stage"]["files_written"], 0)
+                    self.assertTrue(staged["stage"]["force_default_menu"])
+                    self.assertEqual(staged["stage"]["overrides_applied"], 1)
+                    staged_plugins_js = (proj_dir / "staging" / "www" / "js" / "plugins.js").read_text(encoding="utf-8")
+                    self.assertIn("Loka_DefaultMenu", staged_plugins_js)
+                    self.assertTrue((proj_dir / "staging" / "www" / "js" / "plugins" / "Loka_DefaultMenu.js").is_file())
 
-                    st, exported = _http_json(
-                        f"{base_url}/api/deploy/export-zip",
+                    st, applied = _http_json(
+                        f"{base_url}/api/deploy/apply",
+                        method="POST",
+                        body={"project_dir": str(proj_dir), "force_default_menu": True},
+                        token=tok,
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertGreater(applied["install"]["installed_count"], 0)
+                    self.assertEqual(orig_pic.read_bytes(), b"PATCHED_BTN")
+
+                    st, post_apply_state = _http_json(
+                        f"{base_url}/api/projects/state?project_dir={urllib.parse.quote(str(proj_dir))}",
+                        token=tok,
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertTrue(post_apply_state["has_backup"])
+                    self.assertTrue(post_apply_state["patch_installed"])
+
+                    st, restored = _http_json(
+                        f"{base_url}/api/deploy/restore",
                         method="POST",
                         body={"project_dir": str(proj_dir)},
                         token=tok,
                     )
                     self.assertEqual(st, 200)
+                    self.assertGreater(restored["restored"], 0)
+                    self.assertEqual(orig_pic.read_bytes(), b"ORIGINAL_BTN")
+
+                    st, post_restore_state = _http_json(
+                        f"{base_url}/api/projects/state?project_dir={urllib.parse.quote(str(proj_dir))}",
+                        token=tok,
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertTrue(post_restore_state["has_backup"])
+                    self.assertFalse(post_restore_state["patch_installed"])
+
+                    st, exported = _http_json(
+                        f"{base_url}/api/deploy/export-zip",
+                        method="POST",
+                        body={"project_dir": str(proj_dir), "force_default_menu": True},
+                        token=tok,
+                    )
+                    self.assertEqual(st, 200)
                     self.assertTrue(Path(exported["zip_path"]).is_file())
+                    import zipfile
+                    with zipfile.ZipFile(exported["zip_path"]) as zf:
+                        names = set(zf.namelist())
+                    self.assertIn("www/img/pictures/menu_btn.png", names)
+                    self.assertIn("www/js/plugins/Loka_DefaultMenu.js", names)
 
                     st, job = _http_json(f"{base_url}/api/jobs/current", token=tok)
                     self.assertEqual(st, 200)
                     self.assertEqual(job["status"], "idle")
+
+                    # UI Assets endpoints: list, encrypted preview via ?token=, extract, render-overlay, draft accept/discard, replace, remove
+                    import io
+                    from PIL import Image
+                    from loka.core.overrides import encrypt_rpgm_image
+
+                    enc_key = bytes.fromhex("00112233445566778899aabbccddeeff")
+                    sys_path = game_dir / "www" / "data" / "System.json"
+                    sys_json = json.loads(sys_path.read_text(encoding="utf-8"))
+                    sys_json["encryptionKey"] = enc_key.hex()
+                    sys_path.write_text(json.dumps(sys_json), encoding="utf-8")
+
+                    png_buf = io.BytesIO()
+                    Image.new("RGBA", (180, 60), (35, 45, 65, 255)).save(png_buf, format="PNG")
+                    plain_png = png_buf.getvalue()
+                    enc_pic = game_dir / "www" / "img" / "pictures" / "stat_header.png_"
+                    enc_pic.write_bytes(encrypt_rpgm_image(plain_png, enc_key))
+                    plain_pic = game_dir / "www" / "img" / "pictures" / "plain_btn.png"
+                    plain_pic.write_bytes(plain_png)
+
+                    st, asset_list = _http_json(
+                        f"{base_url}/api/assets/images?project_dir={urllib.parse.quote(str(proj_dir))}",
+                        token=tok,
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertGreaterEqual(asset_list["total"], 2)
+                    enc_item = next(x for x in asset_list["items"] if x["filename"] == "stat_header.png_")
+                    self.assertTrue(enc_item["encrypted"])
+
+                    # Image preview works with query token auth (for <img> tags) and returns decrypted PNG
+                    preview_url = (
+                        f"{base_url}/api/assets/image-preview"
+                        f"?project_dir={urllib.parse.quote(str(proj_dir))}"
+                        f"&path={urllib.parse.quote(enc_item['relative_path'])}"
+                        f"&source=original&thumb=1&token={urllib.parse.quote(tok)}"
+                    )
+                    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                    with opener.open(preview_url, timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertEqual(resp.headers.get("Content-Type"), "image/png")
+                        self.assertTrue(resp.read().startswith(b"\x89PNG\r\n\x1a\n"))
+
+                    # Extract decrypted PNG
+                    st, ext = _http_json(
+                        f"{base_url}/api/assets/extract",
+                        method="POST",
+                        body={"project_dir": str(proj_dir), "relative_paths": [enc_item["relative_path"]]},
+                        token=tok,
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertEqual(ext["extracted_count"], 1)
+                    self.assertTrue(Path(ext["files"][0]["inspect_path"]).is_file())
+
+                    # Render overlay draft -> accept draft -> remove override
+                    st, ov_draft = _http_json(
+                        f"{base_url}/api/assets/render-overlay",
+                        method="POST",
+                        body={
+                            "project_dir": str(proj_dir),
+                            "relative_path": enc_item["relative_path"],
+                            "regions": [
+                                {
+                                    "source_text": "ステータス",
+                                    "translated_text": "Stats",
+                                    "box": [150, 150, 850, 850],
+                                    "align": "center",
+                                    "text_color": "#ffffff",
+                                }
+                            ],
+                        },
+                        token=tok,
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertTrue(Path(ov_draft["draft_path"]).is_file())
+
+                    # Persisted overlay regions can be fetched back by path.
+                    st, reg_res = _http_json(
+                        f"{base_url}/api/assets/regions"
+                        f"?project_dir={urllib.parse.quote(str(proj_dir))}"
+                        f"&path={urllib.parse.quote(enc_item['relative_path'])}",
+                        token=tok,
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertEqual(len(reg_res["regions"]), 1)
+                    self.assertEqual(reg_res["regions"][0]["translated_text"], "Stats")
+
+                    # Review triage: an image that already has a draft must NOT count as Needs edit.
+                    st, rev_draft_q = _http_json(
+                        f"{base_url}/api/assets/review",
+                        method="POST",
+                        body={
+                            "project_dir": str(proj_dir),
+                            "relative_paths": [enc_item["relative_path"]],
+                            "review_status": "queued",
+                        },
+                        token=tok,
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertEqual(rev_draft_q["counts"]["queued"], 0)
+                    self.assertEqual(rev_draft_q["counts"]["draft"], 1)
+
+                    plain_item = next(x for x in asset_list["items"] if x["filename"] == "plain_btn.png")
+                    st, rev_q = _http_json(
+                        f"{base_url}/api/assets/review",
+                        method="POST",
+                        body={
+                            "project_dir": str(proj_dir),
+                            "relative_paths": [plain_item["relative_path"]],
+                            "review_status": "queued",
+                        },
+                        token=tok,
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertEqual(rev_q["counts"]["queued"], 1)
+
+                    st, rev_s = _http_json(
+                        f"{base_url}/api/assets/review",
+                        method="POST",
+                        body={
+                            "project_dir": str(proj_dir),
+                            "relative_paths": [plain_item["relative_path"]],
+                            "review_status": "skip",
+                        },
+                        token=tok,
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertEqual(rev_s["counts"]["queued"], 0)
+                    self.assertEqual(rev_s["counts"]["skipped"], 1)
+
+                    # Validation check on ai-edit-batch with empty selection.
+                    st_bad, _ = _http_json(
+                        f"{base_url}/api/assets/ai-edit-batch",
+                        method="POST",
+                        body={"project_dir": str(proj_dir), "relative_paths": [], "mode": "native"},
+                        token=tok,
+                    )
+                    self.assertEqual(st_bad, 400)
+
+                    st, accepted = _http_json(
+                        f"{base_url}/api/assets/accept-draft",
+                        method="POST",
+                        body={"project_dir": str(proj_dir), "relative_path": enc_item["relative_path"]},
+                        token=tok,
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertTrue(accepted["encrypted"])
+
+                    st, after_accept = _http_json(
+                        f"{base_url}/api/assets/images?project_dir={urllib.parse.quote(str(proj_dir))}&filter=done",
+                        token=tok,
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertEqual(after_accept["counts"]["done"], 1)
+                    self.assertEqual(after_accept["counts"]["overridden"], 2)
+                    self.assertEqual(after_accept["items"][0]["relative_path"], enc_item["relative_path"])
+
+                    # Render another draft and discard it
+                    st, _ = _http_json(
+                        f"{base_url}/api/assets/render-overlay",
+                        method="POST",
+                        body={
+                            "project_dir": str(proj_dir),
+                            "relative_path": enc_item["relative_path"],
+                            "regions": [],
+                        },
+                        token=tok,
+                    )
+                    self.assertEqual(st, 200)
+                    st, disc = _http_json(
+                        f"{base_url}/api/assets/draft",
+                        method="DELETE",
+                        body={"project_dir": str(proj_dir), "relative_path": enc_item["relative_path"]},
+                        token=tok,
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertTrue(disc["discarded"])
+
+                    # Replace from extracted PNG file, then remove override
+                    st, repl = _http_json(
+                        f"{base_url}/api/assets/replace",
+                        method="POST",
+                        body={
+                            "project_dir": str(proj_dir),
+                            "relative_path": enc_item["relative_path"],
+                            "source_file": ext["files"][0]["inspect_path"],
+                        },
+                        token=tok,
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertTrue(repl["encrypted"])
+
+                    st, rem = _http_json(
+                        f"{base_url}/api/assets/override",
+                        method="DELETE",
+                        body={"project_dir": str(proj_dir), "relative_path": enc_item["relative_path"]},
+                        token=tok,
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertTrue(rem["deleted"])
                 finally:
                     server.stop()
 

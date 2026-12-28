@@ -1,5 +1,5 @@
 export type ThemeMode = "light" | "dark";
-export type TabId = "project" | "translations" | "glossary" | "ai" | "deploy";
+export type TabId = "project" | "translations" | "glossary" | "assets" | "ai" | "deploy";
 export type UnitStatus =
   | "pending"
   | "mtl_done"
@@ -91,6 +91,13 @@ export interface RevisionItem {
   created_at: string;
 }
 
+export interface BackupSummary {
+  has_backup: boolean;
+  patch_installed: boolean;
+  backed_up_files: number;
+  added_files: number;
+}
+
 export interface ProjectState {
   project_dir: string;
   project: ProjectInfo;
@@ -98,6 +105,10 @@ export interface ProjectState {
   context_files: ContextFileItem[];
   revisions: RevisionItem[];
   has_backup: boolean;
+  patch_installed?: boolean;
+  backup_summary?: BackupSummary;
+  overrides_count?: number;
+  overrides_dir?: string;
   bridge_running: boolean;
   bridge_url: string;
 }
@@ -164,6 +175,71 @@ export interface DryRunResult {
   chunks: number;
   first_chunk_glossary: number;
   prompt_preview: { system: string; user: string } | null;
+}
+
+export type UiImageScanStatus = "has_text" | "no_text" | "unscanned";
+export type UiImageReviewStatus = "" | "queued" | "done" | "skip";
+export type OverlayBgMode = "auto" | "solid" | "transparent" | "none";
+
+export interface UiImageItem {
+  relative_path: string;
+  folder: string;
+  filename: string;
+  size_bytes: number;
+  encrypted: boolean;
+  has_override: boolean;
+  override_path: string;
+  has_draft: boolean;
+  has_regions: boolean;
+  review_status: UiImageReviewStatus;
+  scan_status: UiImageScanStatus;
+  scan_category: string;
+  detected_text: string[];
+}
+
+export interface UiImagesResponse {
+  total: number;
+  offset: number;
+  limit: number;
+  overrides_dir: string;
+  inspect_dir: string;
+  folders: string[];
+  counts: {
+    all: number;
+    has_text: number;
+    no_text: number;
+    queued: number;
+    draft: number;
+    done: number;
+    skipped: number;
+    overridden: number;
+    unscanned: number;
+  };
+  items: UiImageItem[];
+}
+
+export interface OverlayRegion {
+  id: string;
+  source_text: string;
+  translated_text: string;
+  box: [number, number, number, number];
+  align: "left" | "center" | "right";
+  text_color: string;
+  bg_color: string;
+  outline_color: string;
+  bg_mode?: OverlayBgMode;
+  font_size?: number;
+  outline_width?: number;
+}
+
+export interface AiImageEditResult {
+  relative_path: string;
+  mode: "native" | "overlay";
+  draft_path: string;
+  width: number;
+  height: number;
+  regions: OverlayRegion[];
+  model_used: string;
 }
 
 export const SOURCE_LANGUAGES: ReadonlyArray<{ label: string; code: string }> = [

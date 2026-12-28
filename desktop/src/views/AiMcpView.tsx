@@ -11,6 +11,8 @@ import {
 import { api } from "../api/client";
 import { ConfirmModal } from "../components/ConfirmModal";
 import { LlmProfilesModal } from "../components/LlmProfilesModal";
+import { NumberInput } from "../components/NumberInput";
+import { SelectDropdown } from "../components/SelectDropdown";
 import { StatusBanner } from "../components/StatusBanner";
 import { SettingSwitchRow } from "../components/ToggleSwitch";
 import type { AppSettings, JobSnapshot, LlmProfile, ProjectState, UnitStatus } from "../types/loka";
@@ -254,63 +256,53 @@ export function AiMcpView({
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label className="flex flex-col gap-1.5">
+                  <div className="flex flex-col gap-1.5">
                     <span className="text-[12px] font-medium text-[var(--muted)]">Source language</span>
-                    <select
+                    <SelectDropdown
                       value={srcLang}
                       disabled={isBusy}
-                      onChange={(e) => handleLanguageChange("source_lang", e.target.value)}
-                      className="loka-input"
-                    >
-                      {SOURCE_LANGUAGES.map((l) => (
-                        <option key={l.code} value={l.code}>
-                          {l.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="flex flex-col gap-1.5">
+                      options={SOURCE_LANGUAGES.map((l) => ({ value: l.code, label: l.label }))}
+                      onChange={(val) => handleLanguageChange("source_lang", val)}
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1.5">
                     <span className="text-[12px] font-medium text-[var(--muted)]">Target language</span>
-                    <select
+                    <SelectDropdown
                       value={tgtLang}
                       disabled={isBusy}
-                      onChange={(e) => handleLanguageChange("target_lang", e.target.value)}
-                      className="loka-input"
-                    >
-                      {TARGET_LANGUAGES.map((l) => (
-                        <option key={l.code} value={l.code}>
-                          {l.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      options={TARGET_LANGUAGES.map((l) => ({ value: l.code, label: l.label }))}
+                      onChange={(val) => handleLanguageChange("target_lang", val)}
+                    />
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <label className="flex flex-col gap-1.5">
+                  <div className="flex flex-col gap-1.5">
                     <span className="text-[12px] font-medium text-[var(--muted)]">Parallel requests</span>
-                    <input
-                      type="number"
+                    <NumberInput
                       min={1}
                       max={8}
+                      step={1}
                       value={workers}
                       disabled={isBusy}
-                      onChange={(e) => setWorkers(Math.max(1, Math.min(8, Number(e.target.value) || 1)))}
-                      className="loka-input"
+                      ariaLabel="Stage 1 parallel requests"
+                      onChange={(val) => setWorkers(Math.max(1, Math.min(8, val || 1)))}
                     />
-                  </label>
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-[12px] font-medium text-[var(--muted)]">Max lines per run (0 = all)</span>
-                    <input
-                      type="number"
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-[12px] font-medium text-[var(--muted)]">Max lines per run</span>
+                    <NumberInput
                       min={0}
                       max={100000}
+                      step={1}
+                      zeroLabel="All"
                       value={limit}
                       disabled={isBusy}
-                      onChange={(e) => setLimit(Math.max(0, Number(e.target.value) || 0))}
-                      className="loka-input"
+                      ariaLabel="Max lines per run"
+                      title="0 = translate all lines"
+                      onChange={(val) => setLimit(Math.max(0, val || 0))}
                     />
-                  </label>
+                  </div>
                 </div>
 
                 <p className="text-[12px] leading-relaxed text-[var(--muted)]">
@@ -373,84 +365,74 @@ export function AiMcpView({
 
                 <div className="flex flex-col gap-1.5">
                   <span className="text-[12px] font-medium text-[var(--muted)]">Model</span>
-                  <select
+                  <SelectDropdown
                     value={activeProfile?.id ?? ""}
                     disabled={isBusy}
-                    onChange={(e) => handleProfileChange(e.target.value)}
-                    className="loka-input"
-                  >
-                    {settings.llm_profiles.map((p) => {
-                      const label = p.model && !p.name.includes(p.model) ? `${p.name} (${p.model})` : p.name;
-                      return (
-                        <option key={p.id} value={p.id}>
-                          {label}
-                        </option>
-                      );
-                    })}
-                  </select>
+                    options={settings.llm_profiles.map((p) => ({
+                      value: p.id,
+                      label: p.model && !p.name.includes(p.model) ? `${p.name} (${p.model})` : p.name,
+                    }))}
+                    onChange={(val) => handleProfileChange(val)}
+                  />
                   <div className="truncate font-mono-ui text-[11.5px] text-[var(--muted)]">
                     {activeProviderLabel} | {activeProfile?.base_url || activePreset?.default_base_url || ""}
                   </div>
                 </div>
 
-                <label className="flex flex-col gap-1.5">
+                <div className="flex flex-col gap-1.5">
                   <span className="text-[12px] font-medium text-[var(--muted)]">Scene file</span>
-                  <select
+                  <SelectDropdown
                     value={sceneFile}
                     disabled={isBusy}
-                    onChange={(e) => setSceneFile(e.target.value)}
-                    className="loka-input"
-                  >
-                    <option value="">All files</option>
-                    {projectState.context_files.map((cf) => (
-                      <option key={cf.context_file} value={cf.context_file}>
-                        {cf.context_file}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    options={[
+                      { value: "", label: "All files" },
+                      ...projectState.context_files.map((cf) => ({
+                        value: cf.context_file,
+                        label: cf.context_file,
+                      })),
+                    ]}
+                    onChange={(val) => setSceneFile(val)}
+                  />
+                </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <label className="flex flex-col gap-1.5">
+                  <div className="flex flex-col gap-1.5">
                     <span className="text-[12px] font-medium text-[var(--muted)]">Lines per request</span>
-                    <input
-                      type="number"
+                    <NumberInput
                       min={1}
                       max={100}
+                      step={1}
                       value={batchSize}
                       disabled={isBusy}
-                      onChange={(e) => setBatchSize(Math.max(1, Math.min(100, Number(e.target.value) || 1)))}
-                      className="loka-input"
+                      ariaLabel="Lines per request"
+                      onChange={(val) => setBatchSize(Math.max(1, Math.min(100, val || 1)))}
                     />
-                  </label>
-                  <label className="flex flex-col gap-1.5">
+                  </div>
+                  <div className="flex flex-col gap-1.5">
                     <span className="text-[12px] font-medium text-[var(--muted)]">Parallel requests</span>
-                    <input
-                      type="number"
+                    <NumberInput
                       min={1}
                       max={8}
+                      step={1}
                       value={aiWorkers}
                       disabled={isBusy}
-                      onChange={(e) => setAiWorkers(Math.max(1, Math.min(8, Number(e.target.value) || 1)))}
-                      className="loka-input"
+                      ariaLabel="Stage 2 parallel requests"
+                      onChange={(val) => setAiWorkers(Math.max(1, Math.min(8, val || 1)))}
                     />
-                  </label>
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-[12px] font-medium text-[var(--muted)]">Request delay (s)</span>
-                    <input
-                      type="number"
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-[12px] font-medium text-[var(--muted)]">Request delay</span>
+                    <NumberInput
                       min={0}
                       max={60}
                       step={0.5}
+                      suffix="s"
                       value={aiDelaySec}
                       disabled={isBusy}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        setAiDelaySec(Number.isFinite(val) ? Math.max(0, Math.min(60, val)) : 0);
-                      }}
-                      className="loka-input"
+                      ariaLabel="Request delay in seconds"
+                      onChange={(val) => setAiDelaySec(Math.max(0, Math.min(60, val)))}
                     />
-                  </label>
+                  </div>
                 </div>
 
                 <p className="text-[12px] leading-relaxed text-[var(--muted)]">
@@ -470,22 +452,17 @@ export function AiMcpView({
                 <div className="flex flex-col gap-1.5">
                   <span className="text-[12px] font-medium text-[var(--muted)]">Rollback snapshot</span>
                   <div className="flex gap-2">
-                    <select
+                    <SelectDropdown
                       value={selectedRevId}
                       disabled={isBusy || projectState.revisions.length === 0}
-                      onChange={(e) => setSelectedRevId(e.target.value)}
-                      className="loka-input min-w-0 flex-1"
-                    >
-                      {projectState.revisions.length === 0 ? (
-                        <option value="">No snapshots saved yet</option>
-                      ) : (
-                        projectState.revisions.map((r) => (
-                          <option key={r.id} value={String(r.id)}>
-                            #{r.id} {r.label} ({r.unit_count} units)
-                          </option>
-                        ))
-                      )}
-                    </select>
+                      placeholder="No snapshots saved yet"
+                      options={projectState.revisions.map((r) => ({
+                        value: String(r.id),
+                        label: `#${r.id} ${r.label} (${r.unit_count} units)`,
+                      }))}
+                      onChange={(val) => setSelectedRevId(val)}
+                      className="min-w-0 flex-1"
+                    />
                     <button
                       type="button"
                       disabled={isBusy || !selectedRevId}
