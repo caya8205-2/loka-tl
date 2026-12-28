@@ -1,0 +1,323 @@
+@import "tailwindcss";
+
+:root {
+  --canvas: #f5f5f2;
+  --canvas-soft: #fafaf7;
+  --card: #ffffff;
+  --card-border: rgba(38, 37, 30, 0.09);
+  --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1px 2px rgba(38, 37, 30, 0.04), 0 10px 26px -12px rgba(38, 37, 30, 0.11);
+  --modal-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 24px 64px -16px rgba(38, 37, 30, 0.28);
+  --input-well: #f1f1ed;
+  --input-shadow: inset 0 1px 2px rgba(38, 37, 30, 0.05);
+  --btn-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 1px 2px rgba(38, 37, 30, 0.04);
+  --primary-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 2px 6px rgba(212, 65, 0, 0.24);
+  --switch-track: #d4d2ca;
+  --switch-thumb: #ffffff;
+  --surface-strong: #e6e5e0;
+  --hairline: #e6e5e0;
+  --hairline-soft: #efeee8;
+  --hairline-strong: #cfcdc4;
+  --ink: #26251e;
+  --body: #5a5852;
+  --muted: #6b685f;
+  --accent: #f54e00;
+  --primary: #d44100;
+  --primary-hover: #b83700;
+  --on-primary: #ffffff;
+  --accent-soft: #fdece3;
+  --semantic-ok: #1f8a65;
+  --semantic-ok-bg: #e5f4ee;
+  --semantic-err: #cf2d56;
+  --semantic-err-bg: #fbe8ed;
+  --semantic-info-bg: #efeee8;
+  --diff-add-bg: #e3f3eb;
+  --diff-del-bg: #fae6eb;
+  --pill-pending-bg: #efeee8;
+  --pill-pending-fg: #5a5852;
+  --pill-mtl-bg: #f3e0d3;
+  --pill-mtl-fg: #6b3b1e;
+  --pill-ai-bg: #dcebe0;
+  --pill-ai-fg: #1f5c3d;
+  --pill-manual-bg: #e0eaf6;
+  --pill-manual-fg: #1f4875;
+  --pill-flagged-bg: #faecd1;
+  --pill-flagged-fg: #7a4b00;
+  --pill-failed-bg: #fbe2e7;
+  --pill-failed-fg: #a11437;
+  --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", "Yu Gothic UI", "Meiryo", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "Consolas", monospace;
+}
+
+:root[data-theme="dark"] {
+  --canvas: #141413;
+  --canvas-soft: #1a1a18;
+  --card: #1f1f1d;
+  --card-border: rgba(255, 255, 255, 0.08);
+  --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 14px 34px -18px rgba(0, 0, 0, 0.72);
+  --modal-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 28px 72px -18px rgba(0, 0, 0, 0.85);
+  --input-well: #151513;
+  --input-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+  --btn-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --primary-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 4px 12px rgba(255, 106, 38, 0.22);
+  --switch-track: #3a3933;
+  --switch-thumb: #ffffff;
+  --surface-strong: #2b2a25;
+  --hairline: #2d2c27;
+  --hairline-soft: #252420;
+  --hairline-strong: #403e37;
+  --ink: #f3f2ee;
+  --body: #c8c6be;
+  --muted: #9a978d;
+  --accent: #ff6a26;
+  --primary: #ff6a26;
+  --primary-hover: #ff7f45;
+  --on-primary: #141412;
+  --accent-soft: #3a2318;
+  --semantic-ok: #3dc290;
+  --semantic-ok-bg: #173026;
+  --semantic-err: #f26386;
+  --semantic-err-bg: #361d25;
+  --semantic-info-bg: #272621;
+  --diff-add-bg: #193529;
+  --diff-del-bg: #3b1e27;
+  --pill-pending-bg: #2b2a25;
+  --pill-pending-fg: #c8c6be;
+  --pill-mtl-bg: #3b2a1e;
+  --pill-mtl-fg: #f0be9d;
+  --pill-ai-bg: #1b3427;
+  --pill-ai-fg: #8fd9ad;
+  --pill-manual-bg: #1c2d42;
+  --pill-manual-fg: #9cc2ed;
+  --pill-flagged-bg: #3b2d15;
+  --pill-flagged-fg: #f3c46b;
+  --pill-failed-bg: #401a24;
+  --pill-failed-fg: #ff94ad;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--canvas);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-mono-ui {
+  font-family: var(--font-mono);
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Visible, theme-matched scrollbars (guard scrollbar-width so Chromium honors ::-webkit-scrollbar) */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--muted) var(--canvas-soft);
+  }
+}
+
+::-webkit-scrollbar {
+  width: 11px;
+  height: 11px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--canvas-soft);
+  border-left: 1px solid var(--hairline);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--muted);
+  border-radius: 6px;
+  border: 2px solid var(--canvas-soft);
+  min-height: 36px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--body);
+}
+
+::-webkit-scrollbar-corner {
+  background: var(--canvas-soft);
+}
+
+/* Consistent Cursor hairline form controls (inside @layer components so Tailwind utilities override cleanly) */
+@layer components {
+  .loka-input {
+    width: 100%;
+    background-color: var(--input-well);
+    color: var(--ink);
+    border: 1px solid var(--card-border);
+    border-radius: 10px;
+    padding: 0 12px;
+    height: 38px;
+    font-size: 13.5px;
+    box-shadow: var(--input-shadow);
+    transition: border-color 120ms ease, box-shadow 120ms ease;
+  }
+
+  .loka-input:hover:not(:disabled) {
+    border-color: var(--hairline-strong);
+  }
+
+  .loka-input:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent), var(--input-shadow);
+  }
+
+  .loka-input:disabled {
+    opacity: 0.6;
+    color: var(--muted);
+    cursor: not-allowed;
+  }
+
+  .loka-textarea {
+    width: 100%;
+    background-color: var(--input-well);
+    color: var(--ink);
+    border: 1px solid var(--card-border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 13px;
+    line-height: 1.5;
+    resize: none;
+    box-shadow: var(--input-shadow);
+    transition: border-color 120ms ease, box-shadow 120ms ease;
+  }
+
+  .loka-textarea:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent), var(--input-shadow);
+  }
+
+  .loka-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    height: 36px;
+    padding: 0 14px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    border: 1px solid var(--card-border);
+    background-color: var(--card);
+    color: var(--ink);
+    box-shadow: var(--btn-highlight);
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+  }
+
+  .loka-btn:hover:not(:disabled) {
+    background-color: var(--canvas-soft);
+    border-color: var(--hairline-strong);
+  }
+
+  .loka-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .loka-btn-primary {
+    height: 38px;
+    padding: 0 18px;
+    border-radius: 9999px;
+    background-color: var(--primary);
+    border-color: var(--primary);
+    color: var(--on-primary);
+    font-weight: 600;
+    box-shadow: var(--primary-shadow);
+  }
+
+  .loka-btn-primary:hover:not(:disabled) {
+    background-color: var(--primary-hover);
+    border-color: var(--primary-hover);
+  }
+
+  .loka-btn-danger {
+    background-color: var(--card);
+    border-color: color-mix(in srgb, var(--semantic-err) 55%, transparent);
+    color: var(--semantic-err);
+  }
+
+  .loka-btn-danger:hover:not(:disabled) {
+    background-color: var(--semantic-err-bg);
+    border-color: var(--semantic-err);
+  }
+
+  .loka-card {
+    background-color: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: 16px;
+    box-shadow: var(--card-shadow);
+  }
+
+  .loka-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 24px;
+    padding: 0 11px;
+    border-radius: 9999px;
+    line-height: 1;
+    white-space: nowrap;
+  }
+
+  .loka-checkbox {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 16px;
+    height: 16px;
+    min-width: 16px;
+    border-radius: 5px;
+    border: 1px solid var(--hairline-strong);
+    background-color: var(--card);
+    cursor: pointer;
+    display: inline-grid;
+    place-content: center;
+    transition: background-color 120ms ease, border-color 120ms ease;
+  }
+
+  .loka-checkbox:hover:not(:disabled) {
+    border-color: var(--accent);
+  }
+
+  .loka-checkbox:checked {
+    background-color: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .loka-checkbox:checked::before {
+    content: "";
+    width: 9px;
+    height: 5px;
+    border-left: 2px solid var(--on-primary);
+    border-bottom: 2px solid var(--on-primary);
+    transform: rotate(-45deg) translate(0.5px, -0.5px);
+  }
+
+  .loka-checkbox:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
