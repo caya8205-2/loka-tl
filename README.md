@@ -27,7 +27,7 @@
 
 ![Stage 2 running in parallel with live chunk logs, MCP config, progress percentage, ETA, Pause, and Cancel](desktop/public/stage2-parallel-progress.png)
 
-*Stage 2 running 2 parallel requests (`lines/req=20`, `delay=1s`) with live chunk logs, ready-to-copy MCP config, failed-unit retry indicator, and progress bar with ETA (`8% ~38m 20s`).*
+*Stage 2 running 2 parallel requests (`lines/req=35`, `delay=1s`) with live chunk logs, ready-to-copy MCP config, failed-unit retry indicator, and progress bar with ETA (`16% ~12m 3s`).*
 
 ## How it works
 
