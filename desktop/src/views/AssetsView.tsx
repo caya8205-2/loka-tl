@@ -9,6 +9,8 @@ import {
   Cancel01Icon,
   CheckmarkCircle02Icon,
   Delete02Icon,
+  EyeIcon,
+  EyeOffIcon,
   FolderOpenIcon,
   Image02Icon,
   ImageDownloadIcon,
@@ -28,9 +30,11 @@ import { SelectDropdown } from "../components/SelectDropdown";
 import { StatusBanner } from "../components/StatusBanner";
 import type {
   AppSettings,
+  EraseStroke,
   JobSnapshot,
   LlmProfile,
   OverlayBgMode,
+  OverlayLayerState,
   OverlayRegion,
   ProjectState,
   UiImageItem,
@@ -81,9 +85,22 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function makeManualRegion(box: [number, number, number, number], index: number): OverlayRegion {
+const EMPTY_LAYER_STATE: OverlayLayerState = {
+  hide_base: false,
+  erase_strokes: [],
+  canvas_scale: 1,
+  pad_x: 0,
+  pad_y: 0,
+};
+
+function makeManualRegion(
+  box: [number, number, number, number],
+  index: number,
+  kind: "text" | "erase" = "text"
+): OverlayRegion {
   return {
-    id: `m-${Date.now().toString(36)}-${index}-${Math.random().toString(36).slice(2, 6)}`,
+    id: `${kind === "erase" ? "e" : "m"}-${Date.now().toString(36)}-${index}-${Math.random().toString(36).slice(2, 6)}`,
+    kind,
     source_text: "",
     translated_text: "",
     box,
@@ -119,6 +136,14 @@ export function AssetsView({
   const [selectedPath, setSelectedPath] = useState("");
   const [previewMode, setPreviewMode] = useState<PreviewMode>("original");
   const [cacheBust, setCacheBust] = useState(1);
+  const [draftBust, setDraftBust] = useState(1);
+  const [liveStatus, setLiveStatus] = useState<"idle" | "rendering" | "error">("idle");
+  const draftBustRef = useRef(1);
+  const renderTimerRef = useRef<number | null>(null);
+  const renderSeqRef = useRef(0);
+  const selectedPathRef = useRef("");
+  selectedPathRef.current = selectedPath;
+  const draftDirtyOnExitRef = useRef(false);
 
   const [checkedPaths, setCheckedPaths] = useState<Set<string>>(() => new Set());
   const [aiMode, setAiMode] = useState<"native" | "overlay">("overlay");
@@ -128,11 +153,18 @@ export function AssetsView({
   const [rescanAll, setRescanAll] = useState(false);
   const [scanWorkers, setScanWorkers] = useState(2);
   const [scanDelaySec, setScanDelaySec] = useState(0);
+  const [batchWorkers, setBatchWorkers] = useState(1);
+  const [batchDelaySec, setBatchDelaySec] = useState(0);
   const [scanModalPaths, setScanModalPaths] = useState<string[] | null>(null);
 
   const [regionsByPath, setRegionsByPath] = useState<Record<string, OverlayRegion[]>>({});
+  const [layerByPath, setLayerByPath] = useState<Record<string, OverlayLayerState>>({});
   const [selectedRegionId, setSelectedRegionId] = useState("");
   const [drawMode, setDrawMode] = useState(false);
+  const [activeLayer, setActiveLayer] = useState<"text" | "base">("text");
+  const [showTextLayer, setShowTextLayer] = useState(true);
+  const [brushMode, setBrushMode] = useState<"erase" | "restore">("erase");
+  const [brushSize, setBrushSize] = useState(28);
   const [editorBase, setEditorBase] = useState<"original" | "override">("original");
   const loadedRegionsRef = useRef<Set<string>>(new Set());
   const lastSelectedPathRef = useRef("");
@@ -154,6 +186,7 @@ export function AssetsView({
   const effectiveModelLabel = modelOverride.trim() || selectedProfile?.model || selectedProfile?.name || "no model";
 
   const projectDir = projectState?.project_dir ?? "";
+  const isUnity = projectState?.project.engine_type === "unity_mono";
   const isJobActive =
     job.status === "running" || job.status === "paused" || job.status === "cancelling";
   const isScanningAssets = job.kind === "assets_scan" && isJobActive;
@@ -166,8 +199,11 @@ export function AssetsView({
   useEffect(() => {
     setCheckedPaths(new Set());
     setRegionsByPath({});
+    setLayerByPath({});
     loadedRegionsRef.current = new Set();
     setSelectedRegionId("");
+    setActiveLayer("text");
+    setShowTextLayer(true);
     setViewMode("gallery");
   }, [projectDir]);
 
@@ -179,7 +215,7 @@ export function AssetsView({
     return () => window.clearTimeout(timer);
   }, [search]);
 
-  const loadImages = useCallback(async () => {
+  const loadImages = useCallback(async (showScanBanner = false) => {
     if (!projectDir) {
       setData(null);
       return;
@@ -204,6 +240,24 @@ export function AssetsView({
         }
         return res.items[0]?.relative_path ?? "";
       });
+      if (showScanBanner) {
+        if (res.counts.all === 0 && isUnity) {
+          setBanner({
+            msg: "No loose UI images found in this Unity game folder. Most Unity UI textures are packed inside AssetBundles.",
+            tone: "info",
+          });
+        } else if (res.counts.all === 0) {
+          setBanner({
+            msg: "Folder scanned offline: no image assets found in the default game folders.",
+            tone: "info",
+          });
+        } else {
+          setBanner({
+            msg: `Folder scanned offline: ${res.counts.all.toLocaleString()} image(s) found.`,
+            tone: "ok",
+          });
+        }
+      }
     } catch (err) {
       if (seq !== requestSeqRef.current) return;
       setLoadError(err instanceof Error ? err.message : String(err));
@@ -212,7 +266,7 @@ export function AssetsView({
         setLoading(false);
       }
     }
-  }, [projectDir, subdir, debouncedSearch, filterMode, offset]);
+  }, [projectDir, isUnity, subdir, debouncedSearch, filterMode, offset]);
 
   useEffect(() => {
     loadImages();
@@ -234,6 +288,8 @@ export function AssetsView({
     lastSelectedPathRef.current = selectedItem.relative_path;
     setEditorBase("original");
     setDrawMode(false);
+    setActiveLayer("text");
+    setShowTextLayer(true);
     if (selectedItem.has_draft) {
       setPreviewMode("draft");
     } else if (selectedItem.has_override) {
@@ -242,6 +298,31 @@ export function AssetsView({
       setPreviewMode("original");
     }
   }, [selectedItem]);
+
+  const handleReturnToGallery = useCallback(() => {
+    setViewMode("gallery");
+    if (draftDirtyOnExitRef.current) {
+      draftDirtyOnExitRef.current = false;
+      setCacheBust((n) => Math.max(n + 1, draftBustRef.current));
+      void loadImages();
+    }
+  }, [loadImages]);
+
+  useEffect(() => {
+    if (renderTimerRef.current !== null) {
+      window.clearTimeout(renderTimerRef.current);
+      renderTimerRef.current = null;
+    }
+    setLiveStatus("idle");
+  }, [selectedPath, projectDir]);
+
+  useEffect(() => {
+    return () => {
+      if (renderTimerRef.current !== null) {
+        window.clearTimeout(renderTimerRef.current);
+      }
+    };
+  }, []);
 
   // Escape closes modals first, or returns from detail view to the full-width gallery.
   useEffect(() => {
@@ -258,12 +339,12 @@ export function AssetsView({
     if (viewMode !== "detail" || confirmRemoveOpen || profilesModalOpen) return;
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === "Escape") {
-        setViewMode("gallery");
+        handleReturnToGallery();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [viewMode, confirmRemoveOpen, profilesModalOpen, batchModalPaths, scanModalPaths]);
+  }, [viewMode, confirmRemoveOpen, profilesModalOpen, batchModalPaths, scanModalPaths, handleReturnToGallery]);
 
   // Load persisted overlay regions lazily once per selected image.
   useEffect(() => {
@@ -277,6 +358,11 @@ export function AssetsView({
       .getUiRegions(projectDir, rel)
       .then((res) => {
         setRegionsByPath((prev) => (prev[rel] !== undefined ? prev : { ...prev, [rel]: res.regions }));
+        if (res.layer_state) {
+          setLayerByPath((prev) =>
+            prev[rel] !== undefined ? prev : { ...prev, [rel]: res.layer_state! }
+          );
+        }
         if (res.regions.length > 0) {
           setSelectedRegionId((cur) => cur || res.regions[0].id);
         }
@@ -409,11 +495,12 @@ export function AssetsView({
         profile_id: selectedProfile?.id || profileId || undefined,
         model_override: modelOverride.trim() || undefined,
         instruction: instruction.trim() || undefined,
-        workers: 1,
+        workers: batchWorkers,
+        request_delay: batchDelaySec,
       });
       onJobStarted(snap);
       setBanner({
-        msg: `Started batch ${aiMode === "native" ? "Native Image Edit" : "Vision Overlay"} using ${effectiveModelLabel} for ${paths.length} image(s).`,
+        msg: `Started batch ${aiMode === "native" ? "Native Image Edit" : "Vision Overlay"} using ${effectiveModelLabel} for ${paths.length} image(s) (parallel=${batchWorkers}, delay=${batchDelaySec}s).`,
         tone: "info",
       });
     } catch (err) {
@@ -421,6 +508,45 @@ export function AssetsView({
         msg: `Batch edit failed: ${err instanceof Error ? err.message : String(err)}`,
         tone: "error",
       });
+    }
+  };
+
+  const handleBatchAcceptDrafts = async (paths: string[]) => {
+    if (!projectDir || paths.length === 0) return;
+    setBusyAction("accept_batch");
+    setBanner(null);
+    try {
+      const res = await api.acceptUiDraftsBatch(projectDir, paths);
+      setCheckedPaths(new Set());
+      await loadImages();
+      setCacheBust((n) => n + 1);
+      onDataChanged();
+      if (res.errors.length > 0) {
+        setBanner({
+          msg: `Applied ${res.applied} draft(s), ${res.skipped} skipped, ${res.errors.length} failed (${res.errors[0]}).`,
+          tone: "error",
+        });
+      } else if (res.applied === 0) {
+        setBanner({
+          msg: "None of the selected images have unapplied drafts.",
+          tone: "info",
+        });
+      } else {
+        setBanner({
+          msg:
+            res.skipped > 0
+              ? `Applied ${res.applied} draft(s) (${res.skipped} skipped without draft).`
+              : `Applied ${res.applied} draft(s). Ready to deploy.`,
+          tone: "ok",
+        });
+      }
+    } catch (err) {
+      setBanner({
+        msg: `Batch apply failed: ${err instanceof Error ? err.message : String(err)}`,
+        tone: "error",
+      });
+    } finally {
+      setBusyAction("");
     }
   };
 
@@ -573,6 +699,8 @@ export function AssetsView({
       }
       await loadImages();
       setPreviewMode("draft");
+      draftBustRef.current += 1;
+      setDraftBust(draftBustRef.current);
       setCacheBust((n) => n + 1);
       setBanner({
         msg:
@@ -591,45 +719,101 @@ export function AssetsView({
     }
   };
 
-  const handleRenderOverlay = async () => {
-    if (!selectedItem) return;
-    const regions = regionsByPath[selectedItem.relative_path] ?? [];
-    setBusyAction("rerender");
-    setBanner(null);
-    try {
-      const res = await api.renderUiOverlay({
-        project_dir: projectDir,
-        relative_path: selectedItem.relative_path,
-        regions,
-        use_override: editorBase === "override" && selectedItem.has_override,
-      });
-      loadedRegionsRef.current.add(selectedItem.relative_path);
-      setRegionsByPath((prev) => ({
-        ...prev,
-        [selectedItem.relative_path]: res.regions,
-      }));
-      await loadImages();
-      setPreviewMode("draft");
-      setCacheBust((n) => n + 1);
-      setBanner({
-        msg: "Draft rendered locally (0 API calls). Switch to Manual editor to adjust, or save as applied.",
-        tone: "ok",
-      });
-    } catch (err) {
-      setBanner({
-        msg: `Render failed: ${err instanceof Error ? err.message : String(err)}`,
-        tone: "error",
-      });
-    } finally {
-      setBusyAction("");
-    }
-  };
+  const runLiveRender = useCallback(
+    async (
+      targetPath: string,
+      regions: OverlayRegion[],
+      baseOverride: boolean,
+      layerState?: OverlayLayerState,
+      showText = true
+    ) => {
+      if (!projectDir || !targetPath) return;
+      const seq = ++renderSeqRef.current;
+      setLiveStatus("rendering");
+      try {
+        await api.renderUiOverlay({
+          project_dir: projectDir,
+          relative_path: targetPath,
+          regions,
+          layer_state: layerState,
+          show_text: showText,
+          use_override: baseOverride,
+        });
+        if (seq !== renderSeqRef.current || selectedPathRef.current !== targetPath) return;
+        const hadDraft = Boolean(
+          data?.items.find((x) => x.relative_path === targetPath)?.has_draft
+        );
+        const nextBust = ++draftBustRef.current;
+        draftDirtyOnExitRef.current = true;
+        const url = getAssetPreviewUrl(projectDir, targetPath, "draft", false, nextBust);
+        const probe = new Image();
+        const finishSwap = () => {
+          if (seq !== renderSeqRef.current || selectedPathRef.current !== targetPath) return;
+          setDraftBust(nextBust);
+          setLiveStatus("idle");
+          if (!hadDraft) {
+            void loadImages();
+          }
+        };
+        probe.onload = finishSwap;
+        probe.onerror = finishSwap;
+        probe.src = url;
+      } catch (err) {
+        if (seq !== renderSeqRef.current || selectedPathRef.current !== targetPath) return;
+        setLiveStatus("error");
+        setBanner({
+          msg: `Live preview failed: ${err instanceof Error ? err.message : String(err)}`,
+          tone: "error",
+        });
+      }
+    },
+    [projectDir, data?.items, loadImages]
+  );
+
+  const scheduleLiveRender = useCallback(
+    (
+      targetPath: string,
+      regions: OverlayRegion[],
+      baseOverride: boolean,
+      delayMs = 180,
+      layerState?: OverlayLayerState,
+      showText = true
+    ) => {
+      if (renderTimerRef.current !== null) {
+        window.clearTimeout(renderTimerRef.current);
+        renderTimerRef.current = null;
+      }
+      if (delayMs <= 0) {
+        void runLiveRender(targetPath, regions, baseOverride, layerState, showText);
+        return;
+      }
+      renderTimerRef.current = window.setTimeout(() => {
+        renderTimerRef.current = null;
+        void runLiveRender(targetPath, regions, baseOverride, layerState, showText);
+      }, delayMs);
+    },
+    [runLiveRender]
+  );
 
   const handleAcceptDraft = async () => {
     if (!selectedItem) return;
     setBusyAction("accept_draft");
     setBanner(null);
     try {
+      // Never commit a draft with the text preview eye temporarily turned off.
+      if (!showTextLayer) {
+        const curRegions = regionsByPath[selectedItem.relative_path] ?? [];
+        const curLayer = layerByPath[selectedItem.relative_path] ?? EMPTY_LAYER_STATE;
+        await api.renderUiOverlay({
+          project_dir: projectDir,
+          relative_path: selectedItem.relative_path,
+          regions: curRegions,
+          layer_state: curLayer,
+          show_text: true,
+          use_override: editorBase === "override" && selectedItem.has_override,
+        });
+        setShowTextLayer(true);
+      }
       const res = await api.acceptUiDraft(projectDir, selectedItem.relative_path);
       await loadImages();
       setPreviewMode("override");
@@ -657,13 +841,26 @@ export function AssetsView({
     setBanner(null);
     try {
       await api.discardUiDraft(projectDir, selectedItem.relative_path, true);
+      if (renderTimerRef.current !== null) {
+        window.clearTimeout(renderTimerRef.current);
+        renderTimerRef.current = null;
+      }
+      renderSeqRef.current += 1;
+      setLiveStatus("idle");
       loadedRegionsRef.current.delete(selectedItem.relative_path);
       setRegionsByPath((prev) => {
         const next = { ...prev };
         delete next[selectedItem.relative_path];
         return next;
       });
+      setLayerByPath((prev) => {
+        const next = { ...prev };
+        delete next[selectedItem.relative_path];
+        return next;
+      });
       setSelectedRegionId("");
+      setActiveLayer("text");
+      setShowTextLayer(true);
       await loadImages();
       setPreviewMode(selectedItem.has_override ? "override" : "original");
       setCacheBust((n) => n + 1);
@@ -687,13 +884,72 @@ export function AssetsView({
     }));
   };
 
-  const addRegion = (box: [number, number, number, number]) => {
+  const updateLayerState = (nextLayer: OverlayLayerState) => {
+    if (!selectedItem) return;
+    const rel = selectedItem.relative_path;
+    loadedRegionsRef.current.add(rel);
+    setLayerByPath((prev) => ({ ...prev, [rel]: nextLayer }));
+    scheduleLiveRender(
+      rel,
+      regionsByPath[rel] ?? [],
+      editorBase === "override" && selectedItem.has_override,
+      0,
+      nextLayer,
+      showTextLayer
+    );
+  };
+
+  const handleToggleTextLayer = () => {
+    if (!selectedItem) return;
+    const nextShow = !showTextLayer;
+    setShowTextLayer(nextShow);
+    scheduleLiveRender(
+      selectedItem.relative_path,
+      regionsByPath[selectedItem.relative_path] ?? [],
+      editorBase === "override" && selectedItem.has_override,
+      0,
+      layerByPath[selectedItem.relative_path] ?? EMPTY_LAYER_STATE,
+      nextShow
+    );
+  };
+
+  const handleCommitStroke = (stroke: EraseStroke) => {
+    if (!selectedItem) return;
+    const cur = layerByPath[selectedItem.relative_path] ?? EMPTY_LAYER_STATE;
+    updateLayerState({
+      ...cur,
+      hide_base: false,
+      erase_strokes: [...cur.erase_strokes, stroke],
+    });
+  };
+
+  const handleUndoStroke = () => {
+    if (!selectedItem) return;
+    const cur = layerByPath[selectedItem.relative_path] ?? EMPTY_LAYER_STATE;
+    if (cur.erase_strokes.length === 0) return;
+    updateLayerState({
+      ...cur,
+      erase_strokes: cur.erase_strokes.slice(0, -1),
+    });
+  };
+
+  const addRegion = (box: [number, number, number, number], kind: "text" | "erase" = "text") => {
     if (!selectedItem) return;
     const current = regionsByPath[selectedItem.relative_path] ?? [];
-    const created = makeManualRegion(box, current.length + 1);
-    setRegionsForSelected([...current, created]);
+    const created = makeManualRegion(box, current.length + 1, kind);
+    const next = [...current, created];
+    setRegionsForSelected(next);
     setSelectedRegionId(created.id);
+    setActiveLayer("text");
     setDrawMode(false);
+    scheduleLiveRender(
+      selectedItem.relative_path,
+      next,
+      editorBase === "override" && selectedItem.has_override,
+      kind === "erase" ? 0 : 180,
+      layerByPath[selectedItem.relative_path] ?? EMPTY_LAYER_STATE,
+      showTextLayer
+    );
   };
 
   const updateRegion = (idx: number, patch: Partial<OverlayRegion>) => {
@@ -702,6 +958,14 @@ export function AssetsView({
     if (!list[idx]) return;
     list[idx] = { ...list[idx], ...patch };
     setRegionsForSelected(list);
+    scheduleLiveRender(
+      selectedItem.relative_path,
+      list,
+      editorBase === "override" && selectedItem.has_override,
+      180,
+      layerByPath[selectedItem.relative_path] ?? EMPTY_LAYER_STATE,
+      showTextLayer
+    );
   };
 
   const deleteRegion = (idx: number) => {
@@ -713,6 +977,14 @@ export function AssetsView({
     if (removed && selectedRegionId === removed.id) {
       setSelectedRegionId(next[0]?.id ?? "");
     }
+    scheduleLiveRender(
+      selectedItem.relative_path,
+      next,
+      editorBase === "override" && selectedItem.has_override,
+      0,
+      layerByPath[selectedItem.relative_path] ?? EMPTY_LAYER_STATE,
+      showTextLayer
+    );
   };
 
   if (!projectState) {
@@ -743,6 +1015,9 @@ export function AssetsView({
   const pageStart = total === 0 ? 0 : offset + 1;
   const pageEnd = Math.min(total, offset + items.length);
   const selectedRegions = selectedItem ? regionsByPath[selectedItem.relative_path] ?? [] : [];
+  const selectedLayer: OverlayLayerState = selectedItem
+    ? layerByPath[selectedItem.relative_path] ?? EMPTY_LAYER_STATE
+    : EMPTY_LAYER_STATE;
   const checkedList = Array.from(checkedPaths);
 
   const filterChips: ReadonlyArray<{ id: FilterMode; label: string; count: number }> = [
@@ -784,7 +1059,7 @@ export function AssetsView({
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
-              onClick={() => setViewMode("gallery")}
+              onClick={handleReturnToGallery}
               className="loka-btn h-8 shrink-0 px-2.5 text-[12px]"
             >
               <HugeiconsIcon icon={ArrowLeft01Icon} size={14} strokeWidth={1.9} />
@@ -982,25 +1257,103 @@ export function AssetsView({
 
               {effectivePreviewMode === "editor" ? (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    aria-pressed={drawMode}
-                    onClick={() => setDrawMode((v) => !v)}
-                    className={`loka-btn h-8 px-2.5 text-[12px] ${
-                      drawMode ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--ink)]" : ""
-                    }`}
-                  >
-                    <HugeiconsIcon icon={TextSquareIcon} size={14} strokeWidth={1.8} />
-                    <span>{drawMode ? "Drawing..." : "Draw box"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => addRegion([380, 200, 620, 800])}
-                    className="loka-btn h-8 px-2.5 text-[12px]"
-                  >
-                    <HugeiconsIcon icon={Add01Icon} size={14} strokeWidth={1.9} />
-                    <span>Add text box</span>
-                  </button>
+                  {activeLayer === "base" ? (
+                    <>
+                      <div
+                        role="group"
+                        aria-label="Base brush mode"
+                        className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--card-border)] bg-[var(--input-well)] p-0.5"
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={brushMode === "erase"}
+                          onClick={() => setBrushMode("erase")}
+                          className={`h-7 cursor-pointer rounded-[6px] px-2.5 text-[11.5px] font-medium ${
+                            brushMode === "erase"
+                              ? "bg-[var(--card)] text-[var(--ink)] shadow-[var(--btn-highlight)]"
+                              : "text-[var(--body)]"
+                          }`}
+                        >
+                          Eraser
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={brushMode === "restore"}
+                          onClick={() => setBrushMode("restore")}
+                          className={`h-7 cursor-pointer rounded-[6px] px-2.5 text-[11.5px] font-medium ${
+                            brushMode === "restore"
+                              ? "bg-[var(--card)] text-[var(--ink)] shadow-[var(--btn-highlight)]"
+                              : "text-[var(--body)]"
+                          }`}
+                        >
+                          Restore
+                        </button>
+                      </div>
+                      <NumberInput
+                        size="sm"
+                        min={4}
+                        max={120}
+                        step={4}
+                        suffix="px"
+                        ariaLabel="Brush size in pixels"
+                        value={brushSize}
+                        onChange={(val) => setBrushSize(Math.max(4, Math.min(120, val || 24)))}
+                        className="w-[86px]"
+                      />
+                      <button
+                        type="button"
+                        disabled={selectedLayer.erase_strokes.length === 0}
+                        onClick={handleUndoStroke}
+                        className="loka-btn h-8 px-2.5 text-[12px]"
+                      >
+                        Undo
+                      </button>
+                      <button
+                        type="button"
+                        disabled={
+                          !selectedLayer.hide_base &&
+                          selectedLayer.erase_strokes.length === 0 &&
+                          (selectedLayer.canvas_scale ?? 1) === 1 &&
+                          (selectedLayer.pad_x ?? 0) === 0 &&
+                          (selectedLayer.pad_y ?? 0) === 0
+                        }
+                        onClick={() => updateLayerState(EMPTY_LAYER_STATE)}
+                        className="loka-btn h-8 px-2.5 text-[12px]"
+                      >
+                        Reset base
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        aria-pressed={drawMode}
+                        onClick={() => setDrawMode((v) => !v)}
+                        className={`loka-btn h-8 px-2.5 text-[12px] ${
+                          drawMode ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--ink)]" : ""
+                        }`}
+                      >
+                        <HugeiconsIcon icon={TextSquareIcon} size={14} strokeWidth={1.8} />
+                        <span>{drawMode ? "Drawing..." : "Draw box"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => addRegion([380, 200, 620, 800], "text")}
+                        className="loka-btn h-8 px-2.5 text-[12px]"
+                      >
+                        <HugeiconsIcon icon={Add01Icon} size={14} strokeWidth={1.9} />
+                        <span>Text box</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => addRegion([380, 200, 620, 800], "erase")}
+                        className="loka-btn h-8 px-2.5 text-[12px]"
+                      >
+                        <HugeiconsIcon icon={Add01Icon} size={14} strokeWidth={1.9} />
+                        <span>Erase box</span>
+                      </button>
+                    </>
+                  )}
                   {selectedItem.has_override && (
                     <SelectDropdown
                       ariaLabel="Base image for overlay"
@@ -1010,19 +1363,41 @@ export function AssetsView({
                         { value: "original", label: "Base: Original" },
                         { value: "override", label: "Base: Applied" },
                       ]}
-                      onChange={(val) => setEditorBase(val as "original" | "override")}
+                      onChange={(val) => {
+                        const nextBase = val as "original" | "override";
+                        setEditorBase(nextBase);
+                        if (selectedRegions.length > 0 || selectedLayer.erase_strokes.length > 0 || selectedLayer.hide_base) {
+                          scheduleLiveRender(
+                            selectedItem.relative_path,
+                            selectedRegions,
+                            nextBase === "override",
+                            0,
+                            selectedLayer,
+                            showTextLayer
+                          );
+                        }
+                      }}
                       className="w-[138px]"
                     />
                   )}
-                  <button
-                    type="button"
-                    disabled={Boolean(busyAction) || selectedRegions.length === 0}
-                    onClick={handleRenderOverlay}
-                    className="loka-btn loka-btn-primary h-8 px-3.5 text-[12px]"
-                  >
-                    <HugeiconsIcon icon={RefreshIcon} size={13} strokeWidth={1.9} />
-                    <span>{busyAction === "rerender" ? "Rendering..." : "Render preview"}</span>
-                  </button>
+                  <span className="inline-flex h-7 items-center gap-1.5 rounded-full border border-[var(--hairline)] bg-[var(--input-well)] px-2.5 text-[11px] font-medium text-[var(--muted)]">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        liveStatus === "rendering"
+                          ? "bg-[var(--accent)]"
+                          : liveStatus === "error"
+                            ? "bg-[var(--semantic-err)]"
+                            : "bg-[var(--semantic-ok)]"
+                      }`}
+                    />
+                    <span>
+                      {liveStatus === "rendering"
+                        ? "Updating..."
+                        : liveStatus === "error"
+                          ? "Preview error"
+                          : "Live preview"}
+                    </span>
+                  </span>
                 </div>
               ) : (
                 <button
@@ -1047,13 +1422,42 @@ export function AssetsView({
                     false,
                     cacheBust
                   )}
+                  draftImageUrl={
+                    selectedItem.has_draft
+                      ? getAssetPreviewUrl(
+                          projectDir,
+                          selectedItem.relative_path,
+                          "draft",
+                          false,
+                          draftBust
+                        )
+                      : undefined
+                  }
+                  draftVersion={draftBust}
+                  activeLayer={activeLayer}
+                  brushMode={brushMode}
+                  brushSize={brushSize}
+                  canvasScale={selectedLayer.canvas_scale ?? 1}
+                  padX={selectedLayer.pad_x ?? 0}
+                  padY={selectedLayer.pad_y ?? 0}
                   alt={selectedItem.filename}
                   regions={selectedRegions}
                   selectedId={selectedRegionId}
                   drawMode={drawMode}
                   onSelect={setSelectedRegionId}
                   onChange={setRegionsForSelected}
-                  onCreateRegion={addRegion}
+                  onCommit={(next) =>
+                    scheduleLiveRender(
+                      selectedItem.relative_path,
+                      next,
+                      editorBase === "override" && selectedItem.has_override,
+                      0,
+                      selectedLayer,
+                      showTextLayer
+                    )
+                  }
+                  onCreateRegion={(box) => addRegion(box, "text")}
+                  onCommitStroke={handleCommitStroke}
                 />
               ) : effectivePreviewMode === "compare" && compareRightSource ? (
                 <div className="grid h-full min-h-[260px] grid-cols-1 gap-3 md:grid-cols-2">
@@ -1073,7 +1477,13 @@ export function AssetsView({
                     </span>
                     <div className="loka-checker flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-xl border border-[var(--hairline)] p-3">
                       <img
-                        src={getAssetPreviewUrl(projectDir, selectedItem.relative_path, compareRightSource, false, cacheBust)}
+                        src={getAssetPreviewUrl(
+                          projectDir,
+                          selectedItem.relative_path,
+                          compareRightSource,
+                          false,
+                          compareRightSource === "draft" ? draftBust : cacheBust
+                        )}
                         alt="Edited preview"
                         className="max-h-full max-w-full object-contain"
                       />
@@ -1088,7 +1498,7 @@ export function AssetsView({
                       selectedItem.relative_path,
                       effectivePreviewMode === "compare" ? "original" : effectivePreviewMode,
                       false,
-                      cacheBust
+                      effectivePreviewMode === "draft" ? draftBust : cacheBust
                     )}
                     alt={selectedItem.filename}
                     className="max-h-full max-w-full object-contain"
@@ -1142,6 +1552,171 @@ export function AssetsView({
               </div>
             )}
 
+            {/* Layers panel */}
+            {(effectivePreviewMode === "editor" ||
+              selectedRegions.length > 0 ||
+              selectedLayer.hide_base ||
+              selectedLayer.erase_strokes.length > 0) && (
+              <div className="loka-card flex shrink-0 flex-col gap-2 p-3">
+                <div className="flex items-center justify-between border-b border-[var(--hairline)] pb-1.5">
+                  <span className="text-[12px] font-semibold text-[var(--ink)]">Layers</span>
+                  <span className="text-[10.5px] text-[var(--muted)]">
+                    {activeLayer === "base" ? "Brush base image" : "Edit overlays"}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <div
+                    className={`flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 transition-colors ${
+                      activeLayer === "text"
+                        ? "border-[var(--accent)] bg-[var(--accent-soft)]/60"
+                        : "border-[var(--hairline)] bg-[var(--input-well)]"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveLayer("text");
+                        setPreviewMode("editor");
+                      }}
+                      className="min-w-0 flex-1 cursor-pointer text-left text-[12px] font-medium text-[var(--ink)]"
+                    >
+                      Text &amp; boxes ({selectedRegions.length})
+                      {!showTextLayer && (
+                        <span className="ml-1.5 text-[10.5px] font-normal text-[var(--muted)]">(preview hidden)</span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={showTextLayer ? "Hide text layer in preview" : "Show text layer"}
+                      title={showTextLayer ? "Hide text layer (preview only)" : "Show text layer"}
+                      onClick={handleToggleTextLayer}
+                      className="loka-btn h-7 w-7 shrink-0 px-0"
+                    >
+                      <HugeiconsIcon icon={showTextLayer ? EyeIcon : EyeOffIcon} size={13} strokeWidth={1.8} />
+                    </button>
+                  </div>
+
+                  <div
+                    className={`flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 transition-colors ${
+                      activeLayer === "base"
+                        ? "border-[var(--accent)] bg-[var(--accent-soft)]/60"
+                        : "border-[var(--hairline)] bg-[var(--input-well)]"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveLayer("base");
+                        setDrawMode(false);
+                        setPreviewMode("editor");
+                      }}
+                      className="min-w-0 flex-1 cursor-pointer text-left text-[12px] font-medium text-[var(--ink)]"
+                    >
+                      Base image
+                      {selectedLayer.hide_base ? (
+                        <span className="ml-1.5 text-[10.5px] font-normal text-[var(--muted)]">(hidden / transparent)</span>
+                      ) : selectedLayer.erase_strokes.length > 0 ? (
+                        <span className="ml-1.5 text-[10.5px] font-normal text-[var(--muted)]">
+                          ({selectedLayer.erase_strokes.length} stroke{selectedLayer.erase_strokes.length === 1 ? "" : "s"})
+                        </span>
+                      ) : null}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={selectedLayer.hide_base ? "Show base image" : "Hide base image (transparent)"}
+                      title={
+                        selectedLayer.hide_base
+                          ? "Show base image again"
+                          : "Hide original base image (clear to transparent)"
+                      }
+                      onClick={() =>
+                        updateLayerState({
+                          ...selectedLayer,
+                          hide_base: !selectedLayer.hide_base,
+                        })
+                      }
+                      className="loka-btn h-7 w-7 shrink-0 px-0"
+                    >
+                      <HugeiconsIcon
+                        icon={selectedLayer.hide_base ? EyeOffIcon : EyeIcon}
+                        size={13}
+                        strokeWidth={1.8}
+                      />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="border-t border-[var(--hairline)] pt-2">
+                  <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                    <div className="flex flex-col gap-1">
+                      <span className="text-[10.5px] text-[var(--muted)]">Scale</span>
+                      <NumberInput
+                        size="sm"
+                        min={1}
+                        max={4}
+                        step={0.5}
+                        suffix="x"
+                        ariaLabel="Canvas scale multiplier"
+                        value={selectedLayer.canvas_scale ?? 1}
+                        onChange={(val) =>
+                          updateLayerState({
+                            ...selectedLayer,
+                            canvas_scale: Math.max(1, Math.min(4, val || 1)),
+                          })
+                        }
+                        className="bg-[var(--input-well)]"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <span className="text-[10.5px] text-[var(--muted)]">Pad X</span>
+                      <NumberInput
+                        size="sm"
+                        min={0}
+                        max={150}
+                        step={10}
+                        suffix="%"
+                        ariaLabel="Horizontal transparent padding per side"
+                        value={selectedLayer.pad_x ?? 0}
+                        onChange={(val) =>
+                          updateLayerState({
+                            ...selectedLayer,
+                            pad_x: Math.max(0, Math.min(150, Math.round(val || 0))),
+                          })
+                        }
+                        className="bg-[var(--input-well)]"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <span className="text-[10.5px] text-[var(--muted)]">Pad Y</span>
+                      <NumberInput
+                        size="sm"
+                        min={0}
+                        max={150}
+                        step={10}
+                        suffix="%"
+                        ariaLabel="Vertical transparent padding per side"
+                        value={selectedLayer.pad_y ?? 0}
+                        onChange={(val) =>
+                          updateLayerState({
+                            ...selectedLayer,
+                            pad_y: Math.max(0, Math.min(150, Math.round(val || 0))),
+                          })
+                        }
+                        className="bg-[var(--input-well)]"
+                      />
+                    </div>
+                  </div>
+                  {((selectedLayer.canvas_scale ?? 1) > 1 ||
+                    (selectedLayer.pad_x ?? 0) > 0 ||
+                    (selectedLayer.pad_y ?? 0) > 0) && (
+                    <p className="mt-1.5 text-[10.5px] leading-snug text-[var(--muted)]">
+                      Expanding PNG dimensions may enlarge or shift pictures in-game. Test after applying.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Text regions panel */}
             {(effectivePreviewMode === "editor" || selectedRegions.length > 0) && (
               <div className="loka-card flex shrink-0 flex-col gap-2.5 p-3.5">
@@ -1149,22 +1724,32 @@ export function AssetsView({
                   <span className="text-[12.5px] font-semibold text-[var(--ink)]">
                     Text regions ({selectedRegions.length})
                   </span>
-                  <span className="text-[10.5px] text-[var(--muted)]">0 API calls</span>
+                  <span className="text-[10.5px] text-[var(--muted)]">
+                    {liveStatus === "rendering"
+                      ? "Updating preview..."
+                      : liveStatus === "error"
+                        ? "Preview error"
+                        : "Live local preview (0 API calls)"}
+                  </span>
                 </div>
 
                 {selectedRegions.length === 0 ? (
                   <p className="py-2 text-[12px] leading-relaxed text-[var(--muted)]">
-                    Click &quot;Add text box&quot; or toggle &quot;Draw box&quot; and drag on the image to place a label.
+                    Click &quot;Text box&quot;, &quot;Erase box&quot;, or toggle &quot;Draw box&quot; in Manual editor. Select &quot;Base image&quot; in Layers above to hide or erase the original image.
                   </p>
                 ) : (
                   <div className="flex flex-col gap-2.5">
                     {selectedRegions.map((reg, idx) => {
                       const isSelected = reg.id === selectedRegionId;
+                      const isEraseBox = reg.kind === "erase";
                       const bgMode: OverlayBgMode = reg.bg_mode ?? "auto";
                       return (
                         <div
                           key={reg.id}
-                          onClick={() => setSelectedRegionId(reg.id)}
+                          onClick={() => {
+                            setSelectedRegionId(reg.id);
+                            setActiveLayer("text");
+                          }}
                           className={`flex flex-col gap-2 rounded-xl border p-2.5 transition-colors ${
                             isSelected
                               ? "border-[var(--accent)] bg-[var(--accent-soft)]/50"
@@ -1173,7 +1758,9 @@ export function AssetsView({
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="truncate font-mono-ui text-[11px] font-medium text-[var(--muted)]">
-                              {reg.source_text || `Region ${idx + 1}`}
+                              {isEraseBox
+                                ? `Erase box ${idx + 1}`
+                                : reg.source_text || `Region ${idx + 1}`}
                             </span>
                             <button
                               type="button"
@@ -1188,111 +1775,147 @@ export function AssetsView({
                             </button>
                           </div>
 
-                          <input
-                            type="text"
-                            aria-label={`Translated text for region ${idx + 1}`}
-                            placeholder="Type label text..."
-                            value={reg.translated_text}
-                            onChange={(e) => updateRegion(idx, { translated_text: e.target.value })}
-                            className="loka-input h-8 bg-[var(--card)] text-[12.5px]"
-                          />
-
-                          <div className="grid grid-cols-2 gap-2 text-[11.5px]">
-                            <div className="flex flex-col gap-1">
-                              <span className="text-[11px] text-[var(--muted)]">Align</span>
-                              <SelectDropdown
-                                size="sm"
-                                ariaLabel={`Alignment for region ${idx + 1}`}
-                                value={reg.align}
-                                options={[
-                                  { value: "left", label: "Left" },
-                                  { value: "center", label: "Center" },
-                                  { value: "right", label: "Right" },
-                                ]}
-                                onChange={(val) =>
-                                  updateRegion(idx, { align: val as "left" | "center" | "right" })
-                                }
-                                className="bg-[var(--card)]"
-                              />
-                            </div>
-
-                            <div className="flex flex-col gap-1">
-                              <span className="text-[11px] text-[var(--muted)]">Text size</span>
-                              <NumberInput
-                                size="sm"
-                                min={0}
-                                max={120}
-                                step={1}
-                                firstPositive={16}
-                                zeroLabel="Auto"
-                                suffix="px"
-                                ariaLabel={`Text size in pixels for region ${idx + 1}`}
-                                title="Auto-fits inside the box, or pick a manual pixel size"
-                                value={reg.font_size ?? 0}
-                                onChange={(val) => updateRegion(idx, { font_size: val })}
-                                className="bg-[var(--card)]"
-                              />
-                            </div>
-
-                            <div className="flex flex-col gap-1">
-                              <span className="text-[11px] text-[var(--muted)]">Background</span>
-                              <SelectDropdown
-                                size="sm"
-                                ariaLabel={`Background mode for region ${idx + 1}`}
-                                value={bgMode}
-                                options={[
-                                  { value: "auto", label: "Auto" },
-                                  { value: "solid", label: "Solid" },
-                                  { value: "transparent", label: "Clear" },
-                                  { value: "none", label: "None" },
-                                ]}
-                                onChange={(val) => updateRegion(idx, { bg_mode: val as OverlayBgMode })}
-                                className="bg-[var(--card)]"
-                              />
-                            </div>
-
-                            <div className="flex flex-col gap-1">
-                              <span className="text-[11px] text-[var(--muted)]">Outline</span>
-                              <SelectDropdown
-                                size="sm"
-                                ariaLabel={`Outline for region ${idx + 1}`}
-                                value={String(reg.outline_width ?? -1)}
-                                options={[
-                                  { value: "-1", label: "Auto" },
-                                  { value: "0", label: "None" },
-                                  { value: "1", label: "Thin" },
-                                  { value: "2", label: "Bold" },
-                                ]}
-                                onChange={(val) => updateRegion(idx, { outline_width: Number(val) })}
-                                className="bg-[var(--card)]"
-                              />
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-3 pt-0.5 text-[11.5px]">
-                            <label className="inline-flex items-center gap-1.5">
-                              <span className="text-[var(--muted)]">Text color</span>
-                              <input
-                                type="color"
-                                aria-label={`Text color for region ${idx + 1}`}
-                                value={/^#[0-9a-fA-F]{6}$/.test(reg.text_color) ? reg.text_color : "#ffffff"}
-                                onChange={(e) => updateRegion(idx, { text_color: e.target.value })}
-                                className="h-7 w-7 cursor-pointer rounded-md border border-[var(--card-border)] bg-transparent p-0"
-                              />
-                            </label>
-                            {bgMode === "solid" && (
-                              <label className="inline-flex items-center gap-1.5">
-                                <span className="text-[var(--muted)]">BG color</span>
-                                <input
-                                  type="color"
-                                  aria-label={`Background color for region ${idx + 1}`}
-                                  value={/^#[0-9a-fA-F]{6}$/.test(reg.bg_color) ? reg.bg_color : "#222222"}
-                                  onChange={(e) => updateRegion(idx, { bg_color: e.target.value })}
-                                  className="h-7 w-7 cursor-pointer rounded-md border border-[var(--card-border)] bg-transparent p-0"
+                          {isEraseBox ? (
+                            <div className="flex flex-col gap-2 text-[11.5px]">
+                              <div className="flex flex-col gap-1">
+                                <span className="text-[11px] text-[var(--muted)]">Erase mode</span>
+                                <SelectDropdown
+                                  size="sm"
+                                  ariaLabel={`Erase mode for box ${idx + 1}`}
+                                  value={bgMode}
+                                  options={[
+                                    { value: "auto", label: "Auto (Clear or Blend)" },
+                                    { value: "blend", label: "Blend (keep lines)" },
+                                    { value: "transparent", label: "Clear (transparent)" },
+                                    { value: "solid", label: "Solid color" },
+                                  ]}
+                                  onChange={(val) => updateRegion(idx, { bg_mode: val as OverlayBgMode })}
+                                  className="bg-[var(--card)]"
                                 />
-                              </label>
-                            )}
-                          </div>
+                              </div>
+                              {bgMode === "solid" && (
+                                <label className="inline-flex items-center gap-1.5">
+                                  <span className="text-[var(--muted)]">Fill color</span>
+                                  <input
+                                    type="color"
+                                    aria-label={`Fill color for erase box ${idx + 1}`}
+                                    value={/^#[0-9a-fA-F]{6}$/.test(reg.bg_color) ? reg.bg_color : "#222222"}
+                                    onChange={(e) => updateRegion(idx, { bg_color: e.target.value })}
+                                    className="h-7 w-7 cursor-pointer rounded-md border border-[var(--card-border)] bg-transparent p-0"
+                                  />
+                                </label>
+                              )}
+                            </div>
+                          ) : (
+                            <>
+                              <input
+                                type="text"
+                                aria-label={`Translated text for region ${idx + 1}`}
+                                placeholder="Type label text..."
+                                value={reg.translated_text}
+                                onChange={(e) => updateRegion(idx, { translated_text: e.target.value })}
+                                className="loka-input h-8 bg-[var(--card)] text-[12.5px]"
+                              />
+
+                              <div className="grid grid-cols-2 gap-2 text-[11.5px]">
+                                <div className="flex flex-col gap-1">
+                                  <span className="text-[11px] text-[var(--muted)]">Align</span>
+                                  <SelectDropdown
+                                    size="sm"
+                                    ariaLabel={`Alignment for region ${idx + 1}`}
+                                    value={reg.align}
+                                    options={[
+                                      { value: "left", label: "Left" },
+                                      { value: "center", label: "Center" },
+                                      { value: "right", label: "Right" },
+                                    ]}
+                                    onChange={(val) =>
+                                      updateRegion(idx, { align: val as "left" | "center" | "right" })
+                                    }
+                                    className="bg-[var(--card)]"
+                                  />
+                                </div>
+
+                                <div className="flex flex-col gap-1">
+                                  <span className="text-[11px] text-[var(--muted)]">Text size</span>
+                                  <NumberInput
+                                    size="sm"
+                                    min={0}
+                                    max={120}
+                                    step={1}
+                                    firstPositive={16}
+                                    zeroLabel="Auto"
+                                    suffix="px"
+                                    ariaLabel={`Text size in pixels for region ${idx + 1}`}
+                                    title="Auto-fits inside the box, or pick a manual pixel size"
+                                    value={reg.font_size ?? 0}
+                                    onChange={(val) => updateRegion(idx, { font_size: val })}
+                                    className="bg-[var(--card)]"
+                                  />
+                                </div>
+
+                                <div className="flex flex-col gap-1">
+                                  <span className="text-[11px] text-[var(--muted)]">Background</span>
+                                  <SelectDropdown
+                                    size="sm"
+                                    ariaLabel={`Background mode for region ${idx + 1}`}
+                                    value={bgMode}
+                                    options={[
+                                      { value: "auto", label: "Auto" },
+                                      { value: "blend", label: "Blend" },
+                                      { value: "solid", label: "Solid" },
+                                      { value: "transparent", label: "Clear" },
+                                      { value: "none", label: "None" },
+                                    ]}
+                                    onChange={(val) => updateRegion(idx, { bg_mode: val as OverlayBgMode })}
+                                    className="bg-[var(--card)]"
+                                  />
+                                </div>
+
+                                <div className="flex flex-col gap-1">
+                                  <span className="text-[11px] text-[var(--muted)]">Outline</span>
+                                  <SelectDropdown
+                                    size="sm"
+                                    ariaLabel={`Outline for region ${idx + 1}`}
+                                    value={String(reg.outline_width ?? -1)}
+                                    options={[
+                                      { value: "-1", label: "Auto" },
+                                      { value: "0", label: "None" },
+                                      { value: "1", label: "Thin" },
+                                      { value: "2", label: "Bold" },
+                                    ]}
+                                    onChange={(val) => updateRegion(idx, { outline_width: Number(val) })}
+                                    className="bg-[var(--card)]"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-3 pt-0.5 text-[11.5px]">
+                                <label className="inline-flex items-center gap-1.5">
+                                  <span className="text-[var(--muted)]">Text color</span>
+                                  <input
+                                    type="color"
+                                    aria-label={`Text color for region ${idx + 1}`}
+                                    value={/^#[0-9a-fA-F]{6}$/.test(reg.text_color) ? reg.text_color : "#ffffff"}
+                                    onChange={(e) => updateRegion(idx, { text_color: e.target.value })}
+                                    className="h-7 w-7 cursor-pointer rounded-md border border-[var(--card-border)] bg-transparent p-0"
+                                  />
+                                </label>
+                                {bgMode === "solid" && (
+                                  <label className="inline-flex items-center gap-1.5">
+                                    <span className="text-[var(--muted)]">BG color</span>
+                                    <input
+                                      type="color"
+                                      aria-label={`Background color for region ${idx + 1}`}
+                                      value={/^#[0-9a-fA-F]{6}$/.test(reg.bg_color) ? reg.bg_color : "#222222"}
+                                      onChange={(e) => updateRegion(idx, { bg_color: e.target.value })}
+                                      className="h-7 w-7 cursor-pointer rounded-md border border-[var(--card-border)] bg-transparent p-0"
+                                    />
+                                  </label>
+                                )}
+                              </div>
+                            </>
+                          )}
                         </div>
                       );
                     })}
@@ -1443,13 +2066,32 @@ export function AssetsView({
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            disabled={isJobActive || Boolean(busyAction)}
+            disabled={loading}
+            onClick={() => {
+              setCacheBust((n) => n + 1);
+              void loadImages(true);
+            }}
+            title="Reload image files directly from the game folder (offline, no AI calls)"
+            className="loka-btn h-8 px-3 text-[12px]"
+          >
+            <HugeiconsIcon icon={RefreshIcon} size={14} strokeWidth={1.8} />
+            <span>{loading ? "Scanning folder..." : "Scan folder"}</span>
+          </button>
+          <button
+            type="button"
+            disabled={isJobActive || Boolean(busyAction) || !data || counts.all === 0}
             onClick={() => openScanModal()}
-            title={`Uses ${selectedProfile?.name ?? "active profile"} (${effectiveModelLabel})`}
+            title={
+              counts.all === 0
+                ? isUnity
+                  ? "No loose UI images available to scan in this Unity game"
+                  : "No UI images found in this project"
+                : `AI Vision scan using ${selectedProfile?.name ?? "active profile"} (${effectiveModelLabel})`
+            }
             className="loka-btn loka-btn-primary h-8 px-3.5 text-[12.5px]"
           >
             <HugeiconsIcon icon={Search01Icon} size={14} strokeWidth={1.9} />
-            <span>{isScanningAssets ? "Scanning..." : "Scan text images"}</span>
+            <span>{isScanningAssets ? "AI scanning..." : "Scan text (AI)"}</span>
           </button>
           <button
             type="button"
@@ -1473,18 +2115,6 @@ export function AssetsView({
           >
             <HugeiconsIcon icon={FolderOpenIcon} size={14} strokeWidth={1.8} />
             <span>Extracted folder</span>
-          </button>
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => {
-              setCacheBust((n) => n + 1);
-              loadImages();
-            }}
-            aria-label="Refresh UI images"
-            className="loka-btn h-8 w-8 px-0"
-          >
-            <HugeiconsIcon icon={RefreshIcon} size={14} strokeWidth={1.8} />
           </button>
         </div>
       </div>
@@ -1615,7 +2245,7 @@ export function AssetsView({
                   className="loka-btn h-7 px-2.5 text-[11.5px]"
                 >
                   <HugeiconsIcon icon={Search01Icon} size={12} strokeWidth={1.9} />
-                  <span>Scan ({checkedPaths.size})</span>
+                  <span>AI scan ({checkedPaths.size})</span>
                 </button>
                 <button
                   type="button"
@@ -1625,6 +2255,16 @@ export function AssetsView({
                 >
                   <HugeiconsIcon icon={AiImageIcon} size={12} strokeWidth={1.9} />
                   <span>{isBatchEditing ? "Editing..." : `Edit AI (${checkedPaths.size})`}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isJobActive || Boolean(busyAction)}
+                  onClick={() => handleBatchAcceptDrafts(checkedList)}
+                  title="Promote all unapplied drafts in the selection to Applied (included on deploy)"
+                  className="loka-btn h-7 px-2.5 text-[11.5px]"
+                >
+                  <HugeiconsIcon icon={CheckmarkCircle02Icon} size={12} strokeWidth={2} />
+                  <span>{busyAction === "accept_batch" ? "Applying..." : `Apply drafts (${checkedPaths.size})`}</span>
                 </button>
                 <span className="px-1 text-[11px] text-[var(--muted)]">
                   Selection mode: click cards to toggle
@@ -1665,17 +2305,27 @@ export function AssetsView({
           ) : !data || items.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-16 text-center">
               <HugeiconsIcon icon={Image02Icon} size={28} strokeWidth={1.6} className="text-[var(--muted)]" />
-              <div className="text-[14px] font-semibold text-[var(--ink)]">No matching images</div>
-              <p className="max-w-sm text-[12.5px] text-[var(--muted)]">
-                {filterMode === "draft"
-                  ? "No images have unapplied drafts yet. Run Edit with AI or render a preview in Manual editor."
-                  : filterMode === "done"
-                    ? "No images are marked Done yet. Saving an applied image or clicking the checkmark sets it as Done."
-                    : filterMode === "applied"
-                      ? "No applied images yet. Save a draft or replace an image to install it on deploy."
-                      : filterMode === "has_text"
-                        ? "No images are marked Has text yet. Run Scan text images or click ! on images that contain text."
-                        : "Adjust your search or folder filter, or check that the game folder still contains image assets."}
+              <div className="text-[14px] font-semibold text-[var(--ink)]">
+                {counts.all === 0 && !subdir && !search
+                  ? isUnity
+                    ? "No loose UI images found (Unity game)"
+                    : "No UI images found"
+                  : "No matching images"}
+              </div>
+              <p className="max-w-md text-[12.5px] leading-relaxed text-[var(--muted)]">
+                {counts.all === 0 && !subdir && !search
+                  ? isUnity
+                    ? "Most Unity games pack UI textures inside compiled AssetBundles or sharedassets files, so loka only scans loose files inside *_Data/StreamingAssets. Unity UI image overrides are not supported yet."
+                    : "No image files were found in the default game image folders. Make sure the game folder still exists, or click Scan folder to reload."
+                  : filterMode === "draft"
+                    ? "No images have unapplied drafts yet. Run Edit with AI or render a preview in Manual editor."
+                    : filterMode === "done"
+                      ? "No images are marked Done yet. Saving an applied image or clicking the checkmark sets it as Done."
+                      : filterMode === "applied"
+                        ? "No applied images yet. Save a draft or replace an image to install it on deploy."
+                        : filterMode === "has_text"
+                          ? "No images are marked Has text yet. Run Scan text (AI) or click ! on images that contain text."
+                          : "Adjust your search or folder filter, or check that the game folder still contains image assets."}
               </p>
               {(filterMode !== "all" || subdir || search) && (
                 <button
@@ -1868,14 +2518,16 @@ export function AssetsView({
                               Applied
                             </span>
                           )}
-                          {item.has_draft && (
-                            <span
-                              className="loka-badge h-[17px] px-1.5 text-[9.5px] font-semibold"
-                              style={{ backgroundColor: "var(--pill-manual-bg)", color: "var(--pill-manual-fg)" }}
-                            >
-                              Draft
-                            </span>
-                          )}
+                          {item.has_draft &&
+                            item.review_status !== "done" &&
+                            item.review_status !== "skip" && (
+                              <span
+                                className="loka-badge h-[17px] px-1.5 text-[9.5px] font-semibold"
+                                style={{ backgroundColor: "var(--pill-manual-bg)", color: "var(--pill-manual-fg)" }}
+                              >
+                                Draft
+                              </span>
+                            )}
                           {item.encrypted && (
                             <span className="loka-badge h-[17px] border border-[var(--hairline)] bg-[var(--card)] px-1.5 font-mono-ui text-[9px] text-[var(--muted)]">
                               ENC
@@ -1942,8 +2594,8 @@ export function AssetsView({
             <div>
               <h2 id="assets-scan-title" className="text-[16px] font-semibold text-[var(--ink)]">
                 {scanModalPaths.length > 0
-                  ? `Scan ${scanModalPaths.length} selected ${scanModalPaths.length === 1 ? "image" : "images"}`
-                  : "Scan UI images for text"}
+                  ? `Scan ${scanModalPaths.length} selected ${scanModalPaths.length === 1 ? "image" : "images"} with AI`
+                  : "Scan UI images for text (AI)"}
               </h2>
               <p className="mt-1 text-[12.5px] text-[var(--body)]">
                 Confirm the Vision model and request pacing before scanning. Each image is sent as one request.
@@ -2170,6 +2822,32 @@ export function AssetsView({
                   onChange={(e) => setInstruction(e.target.value)}
                   placeholder="Keep button style, concise labels"
                   className="loka-input h-9 text-[12.5px]"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[12px] font-medium text-[var(--muted)]">Parallel requests</span>
+                <NumberInput
+                  min={1}
+                  max={8}
+                  step={1}
+                  value={batchWorkers}
+                  ariaLabel="Batch AI edit parallel requests"
+                  onChange={(val) => setBatchWorkers(Math.max(1, Math.min(8, val || 1)))}
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[12px] font-medium text-[var(--muted)]">Request delay</span>
+                <NumberInput
+                  min={0}
+                  max={60}
+                  step={0.5}
+                  suffix="s"
+                  value={batchDelaySec}
+                  ariaLabel="Batch AI edit request delay in seconds"
+                  onChange={(val) => setBatchDelaySec(Math.max(0, Math.min(60, val)))}
                 />
               </div>
             </div>

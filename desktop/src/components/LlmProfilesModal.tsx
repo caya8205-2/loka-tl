@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Add01Icon,
@@ -39,6 +40,10 @@ export function LlmProfilesModal({
   const [showKey, setShowKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{ id: string; startY: number; active: boolean } | null>(null);
+  const suppressClickRef = useRef(false);
+  const [dragState, setDragState] = useState<{ id: string; dropIndex: number } | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -47,6 +52,8 @@ export function LlmProfilesModal({
     setSelectedId(cloned.some((p) => p.id === activeId) ? activeId : cloned[0]?.id ?? "");
     setShowKey(false);
     setError("");
+    dragRef.current = null;
+    setDragState(null);
   }, [open, profiles, activeId]);
 
   useEffect(() => {
@@ -97,6 +104,60 @@ export function LlmProfilesModal({
     const nextList = drafts.filter((p) => p.id !== selected.id);
     setDrafts(nextList);
     setSelectedId(nextList[Math.min(idx, nextList.length - 1)]?.id ?? "");
+  };
+
+  const computeDropIndex = (clientY: number): number => {
+    const container = listRef.current;
+    if (!container) return drafts.length;
+    const rows = Array.from(container.querySelectorAll<HTMLElement>("[data-profile-row]"));
+    for (let i = 0; i < rows.length; i += 1) {
+      const rect = rows[i].getBoundingClientRect();
+      if (clientY < rect.top + rect.height / 2) {
+        return i;
+      }
+    }
+    return rows.length;
+  };
+
+  const handleRowPointerDown = (ev: ReactPointerEvent<HTMLButtonElement>, id: string) => {
+    if (ev.button !== 0 || drafts.length < 2) return;
+    dragRef.current = { id, startY: ev.clientY, active: false };
+    suppressClickRef.current = false;
+    ev.currentTarget.setPointerCapture(ev.pointerId);
+  };
+
+  const handleRowPointerMove = (ev: ReactPointerEvent<HTMLButtonElement>) => {
+    const cur = dragRef.current;
+    if (!cur) return;
+    if (!cur.active) {
+      if (Math.abs(ev.clientY - cur.startY) < 4) return;
+      cur.active = true;
+      suppressClickRef.current = true;
+    }
+    setDragState({ id: cur.id, dropIndex: computeDropIndex(ev.clientY) });
+  };
+
+  const handleRowPointerUp = (ev: ReactPointerEvent<HTMLButtonElement>) => {
+    const cur = dragRef.current;
+    if (!cur) return;
+    if (ev.currentTarget.hasPointerCapture(ev.pointerId)) {
+      ev.currentTarget.releasePointerCapture(ev.pointerId);
+    }
+    if (cur.active) {
+      const dropIndex = computeDropIndex(ev.clientY);
+      setDrafts((prev) => {
+        const fromIdx = prev.findIndex((item) => item.id === cur.id);
+        if (fromIdx < 0) return prev;
+        const target = fromIdx < dropIndex ? dropIndex - 1 : dropIndex;
+        if (target === fromIdx) return prev;
+        const next = [...prev];
+        const [moved] = next.splice(fromIdx, 1);
+        next.splice(target, 0, moved);
+        return next;
+      });
+    }
+    dragRef.current = null;
+    setDragState(null);
   };
 
   const handleSave = async () => {
@@ -156,26 +217,75 @@ export function LlmProfilesModal({
         <div className="grid min-h-[360px] flex-1 grid-cols-1 gap-5 overflow-y-auto p-6 md:grid-cols-[290px_minmax(0,1fr)]">
           {/* Left: list */}
           <div className="flex min-w-0 flex-col gap-3">
-            <div className="text-[12px] font-medium text-[var(--muted)]">Saved models ({drafts.length})</div>
-            <div className="flex max-h-[320px] flex-1 flex-col gap-1.5 overflow-y-auto rounded-[10px] border border-[var(--hairline)] bg-[var(--card)] p-2">
-              {drafts.map((p) => {
+            <div className="flex items-center justify-between gap-2 text-[12px] text-[var(--muted)]">
+              <span className="font-medium">Saved models ({drafts.length})</span>
+              {drafts.length > 1 && <span className="text-[11px]">Drag to reorder</span>}
+            </div>
+            <div
+              ref={listRef}
+              className="flex max-h-[320px] flex-1 flex-col gap-1.5 overflow-y-auto rounded-[10px] border border-[var(--hairline)] bg-[var(--card)] p-2 select-none"
+            >
+              {drafts.map((p, idx) => {
                 const isSel = p.id === selected?.id;
+                const isDragging = dragState?.id === p.id;
+                const showTopLine = dragState !== null && dragState.dropIndex === idx && !isDragging;
+                const showBottomLine =
+                  dragState !== null &&
+                  idx === drafts.length - 1 &&
+                  dragState.dropIndex === drafts.length &&
+                  !isDragging;
                 return (
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => setSelectedId(p.id)}
-                    className={`flex w-full cursor-pointer flex-col items-start rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                    data-profile-row=""
+                    onPointerDown={(ev) => handleRowPointerDown(ev, p.id)}
+                    onPointerMove={handleRowPointerMove}
+                    onPointerUp={handleRowPointerUp}
+                    onPointerCancel={handleRowPointerUp}
+                    onClick={() => {
+                      if (suppressClickRef.current) {
+                        suppressClickRef.current = false;
+                        return;
+                      }
+                      setSelectedId(p.id);
+                    }}
+                    className={`relative flex w-full touch-none items-center gap-2 rounded-lg border px-2.5 py-2.5 text-left transition-colors ${
+                      drafts.length > 1 ? (isDragging ? "cursor-grabbing opacity-60" : "cursor-grab") : "cursor-pointer"
+                    } ${
                       isSel
                         ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--ink)]"
                         : "border-transparent hover:bg-[var(--canvas-soft)] text-[var(--ink)]"
                     }`}
                   >
-                    <span className="w-full break-words text-[13px] font-medium leading-snug">
-                      {p.name || labelFor(p.provider)}
-                    </span>
-                    <span className="mt-0.5 w-full truncate font-mono-ui text-[11px] text-[var(--muted)]">
-                      {p.model || labelFor(p.provider)}
+                    {showTopLine && (
+                      <span className="pointer-events-none absolute -top-[4px] left-1 right-1 h-[2px] rounded-full bg-[var(--accent)]" />
+                    )}
+                    {showBottomLine && (
+                      <span className="pointer-events-none absolute -bottom-[4px] left-1 right-1 h-[2px] rounded-full bg-[var(--accent)]" />
+                    )}
+                    <svg
+                      width="10"
+                      height="14"
+                      viewBox="0 0 10 14"
+                      fill="currentColor"
+                      aria-hidden="true"
+                      className="shrink-0 text-[var(--muted)] opacity-60"
+                    >
+                      <circle cx="2.5" cy="2.5" r="1.2" />
+                      <circle cx="7.5" cy="2.5" r="1.2" />
+                      <circle cx="2.5" cy="7" r="1.2" />
+                      <circle cx="7.5" cy="7" r="1.2" />
+                      <circle cx="2.5" cy="11.5" r="1.2" />
+                      <circle cx="7.5" cy="11.5" r="1.2" />
+                    </svg>
+                    <span className="flex min-w-0 flex-1 flex-col items-start">
+                      <span className="w-full break-words text-[13px] font-medium leading-snug">
+                        {p.name || labelFor(p.provider)}
+                      </span>
+                      <span className="mt-0.5 w-full truncate font-mono-ui text-[11px] text-[var(--muted)]">
+                        {p.model || labelFor(p.provider)}
+                      </span>
                     </span>
                   </button>
                 );

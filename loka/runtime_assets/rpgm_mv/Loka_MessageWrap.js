@@ -65,7 +65,10 @@
     function measureUnit(win, unit) {
         if (unit.charAt(0) === '\x1b') {
             if (ICON_RE.test(unit)) {
-                return Window_Base._iconWidth + 4;
+                var iconW = (typeof ImageManager !== 'undefined' && (ImageManager.standardIconWidth || ImageManager.iconWidth))
+                    || (typeof Window_Base !== 'undefined' && Window_Base._iconWidth)
+                    || 32;
+                return iconW + 4;
             }
             if (unit === '\x1b{') {
                 win.makeFontBigger();
@@ -269,40 +272,123 @@
         return outLines.join('\n');
     }
 
+    function reflowSingleNewlines(text) {
+        var parts = text.split(/(\n{2,})/);
+        for (var i = 0; i < parts.length; i += 2) {
+            parts[i] = parts[i].replace(/[ \t\u3000]*\n[ \t\u3000]*/g, function(m, off, s) {
+                return (off === 0 || off + m.length === s.length) ? '' : ' ';
+            });
+        }
+        return parts.join('');
+    }
+
+    function fitMessageText(win, text, maxWidth, availH) {
+        var baseSize = win.contents.fontSize;
+        var lineH = typeof win.lineHeight === 'function' ? win.lineHeight() : 36;
+        var linePad = Math.max(8, lineH - baseSize);
+        var wrapped = wrapConvertedText(win, text, maxWidth);
+        if (wrapped.split('\n').length * (baseSize + linePad) <= availH) {
+            return { text: wrapped, fontSize: baseSize };
+        }
+        var reflowed = reflowSingleNewlines(text);
+        if (reflowed !== text) {
+            var reflowedWrapped = wrapConvertedText(win, reflowed, maxWidth);
+            if (reflowedWrapped.split('\n').length * (baseSize + linePad) <= availH) {
+                return { text: reflowedWrapped, fontSize: baseSize };
+            }
+            wrapped = reflowedWrapped;
+            text = reflowed;
+        }
+        var minSize = Math.min(baseSize, 18);
+        try {
+            for (var sz = baseSize - 2; sz >= minSize; sz -= 2) {
+                win.contents.fontSize = sz;
+                var candidate = wrapConvertedText(win, text, maxWidth);
+                wrapped = candidate;
+                if (candidate.split('\n').length * (sz + linePad) <= availH) {
+                    return { text: candidate, fontSize: sz };
+                }
+            }
+        } finally {
+            win.contents.fontSize = baseSize;
+        }
+        return { text: wrapped, fontSize: minSize };
+    }
+
     var _Window_Message_startMessage = Window_Message.prototype.startMessage;
     Window_Message.prototype.startMessage = function() {
         _Window_Message_startMessage.call(this);
         if (this._textState && this._textState.text) {
             var hasFace = typeof $gameMessage !== 'undefined' && $gameMessage && $gameMessage.faceName() !== '';
-            var leftPad = hasFace ? 168 : LEFT_MARGIN_NO_FACE;
-            var maxWidth = Math.max(200, this.contentsWidth() - leftPad - RIGHT_MARGIN);
-            this._textState.text = wrapConvertedText(this, this._textState.text, maxWidth);
+            var pad = typeof this.padding === 'number' ? this.padding : 12;
+            var innerW = (typeof this.innerWidth === 'number' && this.innerWidth > 0)
+                ? this.innerWidth
+                : this.contentsWidth();
+            var innerH = (typeof this.innerHeight === 'number' && this.innerHeight > 0)
+                ? this.innerHeight
+                : this.contentsHeight();
+            var boxW = (typeof Graphics !== 'undefined' && Graphics.boxWidth)
+                ? Graphics.boxWidth
+                : this.width;
+            var sprite = typeof this.contentsSprite === 'function'
+                ? this.contentsSprite()
+                : (this._contentsSprite || this._windowContentsSprite || null);
+            var spriteX = sprite ? Math.max(0, sprite.x || 0) : 0;
+            var spriteY = sprite ? Math.max(0, sprite.y || 0) : 0;
+            var hasOffsetX = spriteX > pad + 16;
+            var hasOffsetY = spriteY > pad + 16;
+            var hasCustomFrame = Boolean(this._windowImageSprite && this._windowImageSprite.visible);
+            var rightPad = RIGHT_MARGIN + (hasCustomFrame ? 72 : 0);
+            var baseLeft = hasFace ? 168 : (hasOffsetX ? 0 : LEFT_MARGIN_NO_FACE);
+            var maxWidth = this.contentsWidth() - baseLeft - rightPad;
+            if (hasOffsetX) {
+                var visibleRight = Math.min(innerW, boxW - this.x - pad);
+                maxWidth = Math.min(maxWidth, visibleRight - spriteX - baseLeft - rightPad);
+            }
+            maxWidth = Math.max(200, maxWidth);
+            var lineH = typeof this.lineHeight === 'function' ? this.lineHeight() : 36;
+            var availH = hasOffsetY
+                ? Math.max(lineH, innerH - spriteY - (hasCustomFrame ? 6 : 0))
+                : innerH;
+            var fitted = fitMessageText(this, this._textState.text, maxWidth, availH);
+            this.contents.fontSize = fitted.fontSize;
+            this._textState.text = fitted.text;
             this._textState.height = this.calcTextHeight(this._textState, false);
         }
     };
 
     if (ENABLE_HELP_AUTO_FIT) {
         var _Window_Help_standardFontSize = Window_Help.prototype.standardFontSize;
-        Window_Help.prototype.standardFontSize = function() {
-            if (this._lokaWrapFontSize) {
-                return this._lokaWrapFontSize;
-            }
-            return _Window_Help_standardFontSize.call(this);
-        };
+        if (typeof _Window_Help_standardFontSize === 'function') {
+            Window_Help.prototype.standardFontSize = function() {
+                if (this._lokaWrapFontSize) {
+                    return this._lokaWrapFontSize;
+                }
+                return _Window_Help_standardFontSize.call(this);
+            };
+        }
 
         Window_Help.prototype.refresh = function() {
             this.contents.clear();
             if (!this._text) {
                 return;
             }
-            var pad = typeof this.textPadding === 'function' ? this.textPadding() : this.itemPadding();
-            var baseSize = _Window_Help_standardFontSize.call(this);
+            var pad = typeof this.textPadding === 'function'
+                ? this.textPadding()
+                : (typeof this.itemPadding === 'function' ? this.itemPadding() : 12);
+            var baseSize = typeof _Window_Help_standardFontSize === 'function'
+                ? _Window_Help_standardFontSize.call(this)
+                : ((typeof $gameSystem !== 'undefined' && $gameSystem && typeof $gameSystem.mainFontSize === 'function')
+                    ? $gameSystem.mainFontSize()
+                    : ((this.contents && this.contents.fontSize) || 26));
+            var lineH = typeof this.lineHeight === 'function' ? this.lineHeight() : 36;
+            var linePad = Math.max(8, lineH - baseSize);
             var maxWidth = Math.max(100, this.contentsWidth() - pad * 2);
             var availHeight = this.contentsHeight();
             var converted = this.convertEscapeCharacters(this._text);
             var candidates = [baseSize, 22, 20, 18, 16, 14];
             var savedFontSize = this.contents.fontSize;
-            var chosenSize = 14;
+            var chosenSize = Math.min(baseSize, 14);
             var chosenText = converted;
             try {
                 for (var i = 0; i < candidates.length; i++) {
@@ -312,7 +398,7 @@
                     }
                     this.contents.fontSize = sz;
                     var wrapped = wrapConvertedText(this, converted, maxWidth);
-                    var totalHeight = this.calcTextHeight({ text: wrapped, index: 0 }, true);
+                    var totalHeight = wrapped.split('\n').length * (sz + linePad);
                     chosenSize = sz;
                     chosenText = wrapped;
                     if (totalHeight <= availHeight) {
@@ -325,16 +411,24 @@
             this._lokaWrapFontSize = chosenSize;
             try {
                 this.resetFontSettings();
-                var textState = {
-                    index: 0,
-                    x: pad,
-                    y: 0,
-                    left: pad,
-                    text: chosenText
-                };
-                textState.height = this.calcTextHeight(textState, false);
-                while (textState.index < textState.text.length) {
-                    this.processCharacter(textState);
+                this.contents.fontSize = chosenSize;
+                if (typeof this.createTextState === 'function' && typeof this.processAllText === 'function') {
+                    var mzState = this.createTextState('', pad, 0, maxWidth);
+                    mzState.text = chosenText;
+                    mzState.height = this.calcTextHeight(mzState);
+                    this.processAllText(mzState);
+                } else {
+                    var textState = {
+                        index: 0,
+                        x: pad,
+                        y: 0,
+                        left: pad,
+                        text: chosenText
+                    };
+                    textState.height = this.calcTextHeight(textState, false);
+                    while (textState.index < textState.text.length) {
+                        this.processCharacter(textState);
+                    }
                 }
             } finally {
                 this._lokaWrapFontSize = null;

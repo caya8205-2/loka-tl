@@ -8,6 +8,7 @@ import type {
   GlossaryEntry,
   JobSnapshot,
   LlmProfile,
+  OverlayLayerState,
   OverlayRegion,
   ProjectState,
   RunPrefs,
@@ -356,7 +357,7 @@ export const api = {
       { project_dir, relative_paths, review_status }
     ),
   getUiRegions: (project_dir: string, relative_path: string) =>
-    request<{ relative_path: string; regions: OverlayRegion[] }>(
+    request<{ relative_path: string; regions: OverlayRegion[]; layer_state?: OverlayLayerState }>(
       "GET",
       `/api/assets/regions?project_dir=${encodeURIComponent(project_dir)}&path=${encodeURIComponent(relative_path)}`
     ),
@@ -377,23 +378,33 @@ export const api = {
     model_override?: string;
     instruction?: string;
     workers?: number;
+    request_delay?: number;
   }) => request<JobSnapshot>("POST", "/api/assets/ai-edit-batch", payload),
   renderUiOverlay: (payload: {
     project_dir: string;
     relative_path: string;
     regions: OverlayRegion[];
+    layer_state?: OverlayLayerState;
+    show_text?: boolean;
     use_override?: boolean;
   }) =>
-    request<{ relative_path: string; draft_path: string; regions: OverlayRegion[] }>(
-      "POST",
-      "/api/assets/render-overlay",
-      payload
-    ),
+    request<{
+      relative_path: string;
+      draft_path: string;
+      regions: OverlayRegion[];
+      layer_state?: OverlayLayerState;
+    }>("POST", "/api/assets/render-overlay", payload),
   acceptUiDraft: (project_dir: string, relative_path: string) =>
     request<{ relative_path: string; override_path: string; encrypted: boolean; overrides_count: number }>(
       "POST",
       "/api/assets/accept-draft",
       { project_dir, relative_path }
+    ),
+  acceptUiDraftsBatch: (project_dir: string, relative_paths: string[]) =>
+    request<{ applied: number; skipped: number; errors: string[]; overrides_count: number }>(
+      "POST",
+      "/api/assets/accept-drafts-batch",
+      { project_dir, relative_paths }
     ),
   discardUiDraft: (project_dir: string, relative_path: string, clear_regions = true) =>
     request<{ discarded: boolean }>("DELETE", "/api/assets/draft", {

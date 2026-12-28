@@ -33,5 +33,13 @@
       "icons/128x128@2x.png",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDEzNkJDNzk2NkJEQzRFRkIKUldUN1R0eHJsc2RyRTJDZXdJNU5mWHF6b3MwTFpmSWp4cW4xTk1oWnNsRUhNNkI3Z21kNFNqQjIK",
+      "endpoints": [
+        "https://github.com/caya8205-2/loka-tl/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

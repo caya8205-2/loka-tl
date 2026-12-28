@@ -260,26 +260,28 @@ export function DeployView({ projectState, onDataChanged, onOpenAssets }: Deploy
               </div>
             )}
 
-            <div className="rounded-xl border border-[var(--card-border)] bg-[var(--input-well)] px-4 py-3 shadow-[var(--input-shadow)]">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[12.5px] font-semibold text-[var(--ink)]">Custom UI image overrides</span>
-                  <span className="loka-badge h-[22px] border border-[var(--hairline)] bg-[var(--card)] font-mono-ui text-[11px] text-[var(--body)]">
-                    {overridesCount} {overridesCount === 1 ? "file" : "files"}
-                  </span>
+            {isRpgm && (
+              <div className="rounded-xl border border-[var(--card-border)] bg-[var(--input-well)] px-4 py-3 shadow-[var(--input-shadow)]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[12.5px] font-semibold text-[var(--ink)]">Custom UI image overrides</span>
+                    <span className="loka-badge h-[22px] border border-[var(--hairline)] bg-[var(--card)] font-mono-ui text-[11px] text-[var(--body)]">
+                      {overridesCount} {overridesCount === 1 ? "file" : "files"}
+                    </span>
+                  </div>
+                  {onOpenAssets && (
+                    <button type="button" onClick={onOpenAssets} className="loka-btn h-7 px-2.5 text-[12px]">
+                      <HugeiconsIcon icon={Image02Icon} size={13} strokeWidth={1.8} />
+                      <span>Open UI Assets</span>
+                    </button>
+                  )}
                 </div>
-                {onOpenAssets && (
-                  <button type="button" onClick={onOpenAssets} className="loka-btn h-7 px-2.5 text-[12px]">
-                    <HugeiconsIcon icon={Image02Icon} size={13} strokeWidth={1.8} />
-                    <span>Open UI Assets</span>
-                  </button>
-                )}
+                <div className="mt-1 break-all font-mono-ui text-[11.5px] text-[var(--ink)]">{overridesDir}</div>
+                <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--muted)]">
+                  Scan, extract, replace, or edit game UI images directly from the UI Assets tab (or via MCP). Files saved here are applied, backed up, exported to ZIP, and removed cleanly on Uninstall.
+                </p>
               </div>
-              <div className="mt-1 break-all font-mono-ui text-[11.5px] text-[var(--ink)]">{overridesDir}</div>
-              <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--muted)]">
-                Scan, extract, replace, or edit game UI images directly from the UI Assets tab (or via MCP). Files saved here are applied, backed up, exported to ZIP, and removed cleanly on Uninstall.
-              </p>
-            </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--hairline)] pt-4">
               <div className="flex flex-wrap gap-2">

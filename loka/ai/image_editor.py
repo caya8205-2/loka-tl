@@ -27,11 +27,13 @@ from loka.core.overrides import (
 
 _CACHE_NAME = "ui_scan_cache.json"
 _REGIONS_NAME = "ui_regions.json"
-_CACHE_LOCK = threading.Lock()
+_LAYERS_NAME = "ui_layer_state.json"
+_CACHE_LOCK = threading.RLock()
 _REGIONS_LOCK = threading.Lock()
+_LAYERS_LOCK = threading.RLock()
 _HEX_COLOR_RE = re.compile(r"^#?[0-9a-fA-F]{6}$")
 _VALID_REVIEW_STATUSES = frozenset({"", "queued", "done", "skip"})
-_VALID_BG_MODES = frozenset({"auto", "solid", "transparent", "none"})
+_VALID_BG_MODES = frozenset({"auto", "blend", "solid", "transparent", "none"})
 
 _SCAN_SYSTEM_PROMPT = (
     "You inspect game UI and illustration images to detect clearly legible foreground text that a translator must localize. "
@@ -168,6 +170,134 @@ def clear_overlay_regions(project_dir: Path | str, relative_path: str) -> None:
             _save_all_regions_unlocked(project_dir, all_items)
 
 
+def _layers_path(project_dir: Path | str) -> Path:
+    return Path(project_dir).resolve() / _LAYERS_NAME
+
+
+def _load_all_layers_unlocked(project_dir: Path | str) -> dict[str, dict[str, Any]]:
+    path = _layers_path(project_dir)
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    items = raw.get("items") if isinstance(raw.get("items"), dict) else raw
+    return {str(k): dict(v) for k, v in items.items() if isinstance(v, dict)}
+
+
+def _save_all_layers_unlocked(project_dir: Path | str, items: dict[str, dict[str, Any]]) -> None:
+    path = _layers_path(project_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"version": 1, "items": items}, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _normalize_erase_stroke(raw: dict[str, Any]) -> dict[str, Any] | None:
+    mode = str(raw.get("mode") or "erase").strip().lower()
+    if mode not in ("erase", "restore"):
+        mode = "erase"
+    try:
+        size = max(2, min(200, int(round(float(raw.get("size") or 24)))))
+    except (TypeError, ValueError):
+        size = 24
+    raw_pts = raw.get("points")
+    if not isinstance(raw_pts, list) or not raw_pts:
+        return None
+    points: list[list[int]] = []
+    for pt in raw_pts[:2000]:
+        if isinstance(pt, (list, tuple)) and len(pt) == 2:
+            try:
+                px = max(0, min(1000, int(round(float(pt[0])))))
+                py = max(0, min(1000, int(round(float(pt[1])))))
+                points.append([px, py])
+            except (TypeError, ValueError):
+                continue
+    if not points:
+        return None
+    return {"mode": mode, "size": size, "points": points}
+
+
+def _normalize_layer_state(raw: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {
+            "hide_base": False,
+            "erase_strokes": [],
+            "canvas_scale": 1.0,
+            "pad_x": 0,
+            "pad_y": 0,
+        }
+    hide_base = bool(raw.get("hide_base", False))
+    raw_strokes = raw.get("erase_strokes")
+    strokes: list[dict[str, Any]] = []
+    if isinstance(raw_strokes, list):
+        for item in raw_strokes[:300]:
+            if isinstance(item, dict):
+                norm = _normalize_erase_stroke(item)
+                if norm is not None:
+                    strokes.append(norm)
+    try:
+        canvas_scale = max(1.0, min(4.0, round(float(raw.get("canvas_scale") or 1.0), 2)))
+    except (TypeError, ValueError):
+        canvas_scale = 1.0
+    try:
+        pad_x = max(0, min(150, int(round(float(raw.get("pad_x") or 0)))))
+    except (TypeError, ValueError):
+        pad_x = 0
+    try:
+        pad_y = max(0, min(150, int(round(float(raw.get("pad_y") or 0)))))
+    except (TypeError, ValueError):
+        pad_y = 0
+    return {
+        "hide_base": hide_base,
+        "erase_strokes": strokes,
+        "canvas_scale": canvas_scale,
+        "pad_x": pad_x,
+        "pad_y": pad_y,
+    }
+
+
+def load_layer_state(project_dir: Path | str, relative_path: str) -> dict[str, Any]:
+    """Load saved base-layer visibility, canvas expansion, and brush erase strokes for one image."""
+    with _LAYERS_LOCK:
+        return _normalize_layer_state(_load_all_layers_unlocked(project_dir).get(relative_path))
+
+
+def save_layer_state(
+    project_dir: Path | str,
+    relative_path: str,
+    state: dict[str, Any],
+) -> dict[str, Any]:
+    """Normalize and persist base-layer state (removes entry when back to defaults)."""
+    clean = _normalize_layer_state(state)
+    with _LAYERS_LOCK:
+        all_items = _load_all_layers_unlocked(project_dir)
+        is_default = (
+            not clean["hide_base"]
+            and not clean["erase_strokes"]
+            and clean["canvas_scale"] == 1.0
+            and clean["pad_x"] == 0
+            and clean["pad_y"] == 0
+        )
+        if is_default:
+            all_items.pop(relative_path, None)
+        else:
+            all_items[relative_path] = clean
+        _save_all_layers_unlocked(project_dir, all_items)
+    return clean
+
+
+def clear_layer_state(project_dir: Path | str, relative_path: str) -> None:
+    with _LAYERS_LOCK:
+        all_items = _load_all_layers_unlocked(project_dir)
+        if relative_path in all_items:
+            all_items.pop(relative_path, None)
+            _save_all_layers_unlocked(project_dir, all_items)
+
+
 def set_ui_images_review(
     project_dir: Path | str,
     relative_paths: list[str],
@@ -202,17 +332,18 @@ def set_ui_images_review(
 
 
 def clear_queued_on_draft(project_dir: Path | str, relative_path: str) -> None:
-    """Clear 'queued' after a draft is created so edited images leave the Needs edit queue."""
-    cache = load_scan_cache(project_dir)
-    entry = cache.get(relative_path)
-    if entry and str(entry.get("review_status") or "").strip().lower() == "queued":
-        updated = dict(entry)
-        updated.pop("review_status", None)
-        if updated:
-            cache[relative_path] = updated
-        else:
-            cache.pop(relative_path, None)
-        save_scan_cache(project_dir, cache)
+    """Clear 'queued' after a draft is created so edited images leave the Has text queue."""
+    with _CACHE_LOCK:
+        cache = load_scan_cache(project_dir)
+        entry = cache.get(relative_path)
+        if entry and str(entry.get("review_status") or "").strip().lower() == "queued":
+            updated = dict(entry)
+            updated.pop("review_status", None)
+            if updated:
+                cache[relative_path] = updated
+            else:
+                cache.pop(relative_path, None)
+            save_scan_cache(project_dir, cache)
 
 
 def list_ui_images_enriched(
@@ -240,6 +371,8 @@ def list_ui_images_enriched(
     cache = load_scan_cache(proj_root)
     with _REGIONS_LOCK:
         all_regions = _load_all_regions_unlocked(proj_root)
+    with _LAYERS_LOCK:
+        all_layers = _load_all_layers_unlocked(proj_root)
     folders_set: set[str] = set()
     q = search.strip().lower()
     sub_norm = subdir.strip().replace("\\", "/").strip("/")
@@ -280,7 +413,7 @@ def list_ui_images_enriched(
                 "folder": folder,
                 "filename": pp.name,
                 "has_draft": has_draft,
-                "has_regions": bool(all_regions.get(rel)),
+                "has_regions": bool(all_regions.get(rel)) or bool(all_layers.get(rel)),
                 "review_status": review_status,
                 "scan_status": scan_status,
                 "scan_category": scan_category,
@@ -296,9 +429,12 @@ def list_ui_images_enriched(
             and not x["has_override"]
         )
 
+    def _is_draft(x: dict[str, Any]) -> bool:
+        return x["has_draft"] and x["review_status"] not in ("done", "skip")
+
     def _is_unscanned(x: dict[str, Any]) -> bool:
         return (
-            x["scan_status"] == "unscanned"
+            x["scan_status"] in ("unscanned", "no_text")
             and x["review_status"] not in ("queued", "done", "skip")
             and not x["has_draft"]
             and not x["has_override"]
@@ -311,7 +447,7 @@ def list_ui_images_enriched(
         "no_text": sum(1 for x in enriched_after_folder_search if x["scan_status"] == "no_text"),
         # Legacy alias kept in sync with merged Has text queue.
         "queued": has_text_count,
-        "draft": sum(1 for x in enriched_after_folder_search if x["has_draft"]),
+        "draft": sum(1 for x in enriched_after_folder_search if _is_draft(x)),
         "done": sum(1 for x in enriched_after_folder_search if x["review_status"] == "done"),
         "skipped": sum(1 for x in enriched_after_folder_search if x["review_status"] == "skip"),
         "overridden": sum(1 for x in enriched_after_folder_search if x["has_override"]),
@@ -323,7 +459,7 @@ def list_ui_images_enriched(
     elif fmode == "no_text":
         filtered = [x for x in enriched_after_folder_search if x["scan_status"] == "no_text"]
     elif fmode == "draft":
-        filtered = [x for x in enriched_after_folder_search if x["has_draft"]]
+        filtered = [x for x in enriched_after_folder_search if _is_draft(x)]
     elif fmode == "done":
         filtered = [x for x in enriched_after_folder_search if x["review_status"] == "done"]
     elif fmode == "skipped":
@@ -645,6 +781,9 @@ def _normalize_region(raw: dict[str, Any], idx: int) -> dict[str, Any] | None:
     bg_mode = str(raw.get("bg_mode") or "auto").strip().lower()
     if bg_mode not in _VALID_BG_MODES:
         bg_mode = "auto"
+    kind = str(raw.get("kind") or "text").strip().lower()
+    if kind not in ("text", "erase"):
+        kind = "text"
     try:
         font_size = max(0, min(120, int(raw.get("font_size") or 0)))
     except (TypeError, ValueError):
@@ -656,6 +795,7 @@ def _normalize_region(raw: dict[str, Any], idx: int) -> dict[str, Any] | None:
         outline_width = -1
     return {
         "id": str(raw.get("id") or f"r-{idx + 1}-{uuid.uuid4().hex[:6]}"),
+        "kind": kind,
         "source_text": str(raw.get("source_text") or "").strip(),
         "translated_text": str(raw.get("translated_text") or "").strip(),
         "box": [ymin, xmin, ymax, xmax],
@@ -669,21 +809,169 @@ def _normalize_region(raw: dict[str, Any], idx: int) -> dict[str, Any] | None:
     }
 
 
-def render_text_overlay(image_bytes: bytes, regions: list[dict[str, Any]]) -> bytes:
-    """Erase original text boxes via border sampling or alpha clearing and draw auto-fitted text."""
+def _median_rgba(samples: list[tuple[int, int, int, int]]) -> tuple[int, int, int, int]:
+    return (
+        int(statistics.median(s[0] for s in samples)),
+        int(statistics.median(s[1] for s in samples)),
+        int(statistics.median(s[2] for s in samples)),
+        int(statistics.median(s[3] for s in samples)),
+    )
+
+
+def _blend_row_fill(canvas: Any, x0: int, y0: int, x1: int, y1: int) -> tuple[bool, tuple[int, int, int]]:
+    """Interpolate each row from left/right outer edges so horizontal ruled lines stay continuous."""
+    from PIL import Image
+
+    w, h = canvas.size
+    box_w = x1 - x0
+    box_h = y1 - y0
+    pixels = canvas.load()
+    left_xs = list(range(max(0, x0 - 3), x0))
+    right_xs = list(range(x1, min(w, x1 + 3)))
+    if not left_xs and not right_xs:
+        is_tr, rgb = _sample_border_bg(canvas, x0, y0, x1, y1)
+        if is_tr:
+            canvas.paste((0, 0, 0, 0), (x0, y0, x1, y1))
+            return True, (0, 0, 0)
+        canvas.paste((*rgb, 255), (x0, y0, x1, y1))
+        return False, rgb
+
+    buf = bytearray(box_w * box_h * 4)
+    denom = max(1, box_w - 1)
+    rgb_samples: list[tuple[int, int, int]] = []
+    alphas: list[int] = []
+    pos = 0
+    for y in range(y0, y1):
+        ls = [pixels[x, y] for x in left_xs] if left_xs else []
+        rs = [pixels[x, y] for x in right_xs] if right_xs else []
+        lc = _median_rgba(ls) if ls else _median_rgba(rs)
+        rc = _median_rgba(rs) if rs else lc
+        alphas.append(lc[3])
+        alphas.append(rc[3])
+        if lc[3] >= 64:
+            rgb_samples.append(lc[:3])
+        if rc[3] >= 64:
+            rgb_samples.append(rc[:3])
+        for i in range(box_w):
+            t = i / denom
+            buf[pos] = int(round(lc[0] + (rc[0] - lc[0]) * t))
+            buf[pos + 1] = int(round(lc[1] + (rc[1] - lc[1]) * t))
+            buf[pos + 2] = int(round(lc[2] + (rc[2] - lc[2]) * t))
+            buf[pos + 3] = int(round(lc[3] + (rc[3] - lc[3]) * t))
+            pos += 4
+
+    patch = Image.frombytes("RGBA", (box_w, box_h), bytes(buf))
+    canvas.paste(patch, (x0, y0))
+    if alphas and statistics.median(alphas) < 64:
+        return True, (0, 0, 0)
+    if not rgb_samples:
+        return False, (24, 24, 24)
+    return False, (
+        int(statistics.median(c[0] for c in rgb_samples)),
+        int(statistics.median(c[1] for c in rgb_samples)),
+        int(statistics.median(c[2] for c in rgb_samples)),
+    )
+
+
+def _apply_base_layer_edits(
+    canvas: Any,
+    *,
+    hide_base: bool = False,
+    erase_strokes: list[dict[str, Any]] | None = None,
+    canvas_scale: float = 1.0,
+    pad_x: int = 0,
+    pad_y: int = 0,
+) -> Any:
+    """Expand/scale the canvas, hide base if requested, and apply erase/restore brush strokes."""
+    from PIL import Image, ImageChops, ImageDraw
+
+    base_w, base_h = canvas.size
+    px = max(0, int(round(base_w * max(0, min(150, int(pad_x or 0))) / 100.0)))
+    py = max(0, int(round(base_h * max(0, min(150, int(pad_y or 0))) / 100.0)))
+    scale = max(1.0, min(4.0, float(canvas_scale or 1.0)))
+    exp_w = base_w + 2 * px
+    exp_h = base_h + 2 * py
+    out_w = max(1, int(round(exp_w * scale)))
+    out_h = max(1, int(round(exp_h * scale)))
+    max_side = max(out_w, out_h)
+    if max_side > 4096:
+        clamp = 4096.0 / float(max_side)
+        out_w = max(1, int(round(out_w * clamp)))
+        out_h = max(1, int(round(out_h * clamp)))
+
+    if hide_base:
+        return Image.new("RGBA", (out_w, out_h), (0, 0, 0, 0))
+
+    if px > 0 or py > 0:
+        expanded = Image.new("RGBA", (exp_w, exp_h), (0, 0, 0, 0))
+        expanded.paste(canvas, (px, py))
+        canvas = expanded
+    if (out_w, out_h) != canvas.size:
+        canvas = canvas.resize((out_w, out_h), Image.Resampling.LANCZOS)
+
+    if not erase_strokes:
+        return canvas
+
+    w, h = canvas.size
+    mask = Image.new("L", (w, h), 255)
+    mdraw = ImageDraw.Draw(mask)
+    for raw_stroke in erase_strokes:
+        stroke = _normalize_erase_stroke(raw_stroke)
+        if stroke is None:
+            continue
+        val = 0 if stroke["mode"] == "erase" else 255
+        diam = max(2, stroke["size"])
+        rad = diam / 2.0
+        pts = [(pt[0] * w / 1000.0, pt[1] * h / 1000.0) for pt in stroke["points"]]
+        if len(pts) > 1:
+            mdraw.line(pts, fill=val, width=diam, joint="curve")
+        for sx, sy in pts:
+            mdraw.ellipse((sx - rad, sy - rad, sx + rad, sy + rad), fill=val)
+
+    r, g, b, a = canvas.split()
+    new_a = ImageChops.multiply(a, mask)
+    return Image.merge("RGBA", (r, g, b, new_a))
+
+
+def render_text_overlay(
+    image_bytes: bytes,
+    regions: list[dict[str, Any]],
+    *,
+    hide_base: bool = False,
+    show_text: bool = True,
+    erase_strokes: list[dict[str, Any]] | None = None,
+    canvas_scale: float = 1.0,
+    pad_x: int = 0,
+    pad_y: int = 0,
+) -> bytes:
+    """Apply base-layer masking, canvas expansion, erase boxes, and draw auto-fitted text."""
     from PIL import Image, ImageDraw
 
     with Image.open(io.BytesIO(image_bytes)) as src_img:
         canvas = src_img.convert("RGBA")
+    canvas = _apply_base_layer_edits(
+        canvas,
+        hide_base=hide_base,
+        erase_strokes=erase_strokes,
+        canvas_scale=canvas_scale,
+        pad_x=pad_x,
+        pad_y=pad_y,
+    )
     w, h = canvas.size
     draw = ImageDraw.Draw(canvas)
+
+    if not show_text:
+        buf = io.BytesIO()
+        canvas.save(buf, format="PNG")
+        return buf.getvalue()
 
     for idx, raw_reg in enumerate(regions):
         reg = _normalize_region(raw_reg, idx)
         if reg is None:
             continue
+        is_erase_box = reg["kind"] == "erase"
         text = reg["translated_text"]
-        if not text:
+        if not is_erase_box and not text:
             continue
         ymin, xmin, ymax, xmax = reg["box"]
         x0 = max(0, min(w - 1, int(round(xmin * w / 1000))))
@@ -697,9 +985,14 @@ def render_text_overlay(image_bytes: bytes, regions: list[dict[str, Any]]) -> by
 
         bg_mode = reg["bg_mode"]
         is_transparent_sampled, sampled_bg = _sample_border_bg(canvas, x0, y0, x1, y1)
+        if is_erase_box and bg_mode == "auto":
+            bg_mode = "transparent" if is_transparent_sampled else "blend"
         is_transparent_bg = False
         if bg_mode == "none":
             bg_rgb = None
+        elif bg_mode == "blend":
+            is_transparent_bg, sampled_blend = _blend_row_fill(canvas, x0, y0, x1, y1)
+            bg_rgb = None if is_transparent_bg else sampled_blend
         elif bg_mode == "transparent" or (bg_mode == "auto" and is_transparent_sampled):
             draw.rectangle((x0, y0, x1, y1), fill=(0, 0, 0, 0))
             bg_rgb = None
@@ -719,22 +1012,23 @@ def render_text_overlay(image_bytes: bytes, regions: list[dict[str, Any]]) -> by
             else:
                 draw.rectangle((x0, y0, x1, y1), fill=(*bg_rgb, 255))
 
+        if is_erase_box or not text:
+            continue
+
         default_fg = (255, 255, 255) if (bg_rgb is None or _luminance(bg_rgb) < 145) else (24, 24, 24)
         fg_rgb = _parse_hex_rgb(reg["text_color"], default_fg)
         default_stroke = (16, 16, 16) if _luminance(fg_rgb) >= 140 else (248, 248, 248)
         stroke_rgb = _parse_hex_rgb(reg["outline_color"], default_stroke)
-        if reg["outline_width"] >= 0:
-            stroke_w = reg["outline_width"]
-        else:
-            stroke_w = 0
-            if is_transparent_bg or bg_mode == "none" or abs(_luminance(fg_rgb) - _luminance(bg_rgb or (0, 0, 0))) < 110:
-                stroke_w = 2
 
         font, lines, font_size, step = _fit_font_and_lines(draw, text, box_w, box_h, reg["font_size"])
         if not lines:
             continue
-        if reg["outline_width"] < 0 and (is_transparent_bg or bg_mode == "none") and stroke_w == 0:
+        if reg["outline_width"] >= 0:
+            stroke_w = reg["outline_width"]
+        elif is_transparent_bg or bg_mode == "none" or abs(_luminance(fg_rgb) - _luminance(bg_rgb or (0, 0, 0))) < 110:
             stroke_w = 2 if font_size >= 26 else 1
+        else:
+            stroke_w = 0
 
         total_h = step * len(lines)
         cur_y = y0 + max(0, (box_h - total_h) // 2)
@@ -748,7 +1042,7 @@ def render_text_overlay(image_bytes: bytes, regions: list[dict[str, Any]]) -> by
             else:
                 tx = x0 + (box_w - lw) // 2
             draw.text(
-                (tx, cur_y - lb[1] + max(0, (step - (lb[3] - lb[1])) // 2)),
+                (tx - lb[0], cur_y - lb[1] + max(0, (step - (lb[3] - lb[1])) // 2)),
                 ln,
                 font=font,
                 fill=(*fg_rgb, 255),
@@ -908,6 +1202,7 @@ def batch_ai_edit_ui_images(
     mode: str = "native",
     instruction: str = "",
     workers: int = 1,
+    request_delay: float = 0.0,
     pause_event: threading.Event | None = None,
     cancel_event: threading.Event | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
@@ -926,9 +1221,28 @@ def batch_ai_edit_ui_images(
             progress_cb(0, 0, "No images selected for AI edit.")
         return stats
 
-    max_workers = max(1, min(3, int(workers or 1)))
+    max_workers = max(1, min(8, int(workers or 1)))
+    delay_sec = max(0.0, min(60.0, float(request_delay or 0.0)))
+    pacing_lock = threading.Lock()
+    next_slot = [0.0]
 
     def _edit_one(rel: str) -> dict[str, Any]:
+        if _wait_if_paused(pause_event, cancel_event):
+            raise RequestCancelledError("AI edit cancelled")
+        if delay_sec > 0:
+            with pacing_lock:
+                slot = max(time.monotonic(), next_slot[0])
+                next_slot[0] = slot + delay_sec
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RequestCancelledError("AI edit cancelled")
+                if pause_event is not None and pause_event.is_set():
+                    time.sleep(0.1)
+                    continue
+                remaining = slot - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(0.05, remaining))
         if mode == "overlay":
             return edit_image_vision_overlay(
                 project_dir,

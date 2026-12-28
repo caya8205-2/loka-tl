@@ -23,13 +23,16 @@ from loka.adapters.unity_mono import UnityMonoAdapter
 from loka.ai.glossary_extractor import extract_glossary_offline, extract_glossary_with_llm
 from loka.ai.image_editor import (
     batch_ai_edit_ui_images,
+    clear_layer_state,
     clear_overlay_regions,
     clear_queued_on_draft,
     edit_image_native_ai,
     edit_image_vision_overlay,
     list_ui_images_enriched,
+    load_layer_state,
     load_overlay_regions,
     render_text_overlay,
+    save_layer_state,
     save_overlay_regions,
     scan_ui_images_with_vision,
     set_ui_images_review,
@@ -44,6 +47,7 @@ from loka.core.masking import validate_unmasked_tags
 from loka.core.overrides import (
     accept_draft_image,
     discard_draft_image,
+    has_draft_image,
     list_overrides,
     load_decrypted_image_bytes,
     make_thumbnail_bytes,
@@ -1249,7 +1253,11 @@ class LokaApiServer:
                 raise _ApiError(400, "path query parameter is required.")
             proj_root, db, _project = _open_project_db(raw_dir)
             db.close()
-            return {"relative_path": rel_path, "regions": load_overlay_regions(proj_root, rel_path)}
+            return {
+                "relative_path": rel_path,
+                "regions": load_overlay_regions(proj_root, rel_path),
+                "layer_state": load_layer_state(proj_root, rel_path),
+            }
 
         if method == "POST" and path == "/api/assets/ai-edit-batch":
             raw_dir = str(body.get("project_dir", "")).strip()
@@ -1270,7 +1278,8 @@ class LokaApiServer:
             profile = get_active_profile(body.get("profile_id") or None)
             model_override = str(body.get("model_override", "")).strip()
             instruction = str(body.get("instruction", "")).strip()
-            workers = max(1, min(3, int(body.get("workers", 1) or 1)))
+            workers = max(1, min(8, int(body.get("workers", 1) or 1)))
+            request_delay = max(0.0, min(60.0, float(body.get("request_delay", 0.0) or 0.0)))
             clean_paths = [str(p).strip() for p in rel_paths if str(p).strip()]
             client = LlmClient(
                 LlmConfig(
@@ -1294,6 +1303,7 @@ class LokaApiServer:
                     mode=mode,
                     instruction=instruction,
                     workers=workers,
+                    request_delay=request_delay,
                     pause_event=pause_ev,
                     cancel_event=cancel_ev,
                     progress_cb=lambda done, total, msg: emit(done, total, msg),
@@ -1304,7 +1314,10 @@ class LokaApiServer:
                 "assets_edit",
                 f"AI image edit: {len(clean_paths)} ({used_model})",
                 run_batch,
-                initial_log=f"Editing {len(clean_paths)} selected image(s) with {used_model} ({mode})...",
+                initial_log=(
+                    f"Editing {len(clean_paths)} selected image(s) with {used_model} "
+                    f"({mode}, parallel={workers}, delay={request_delay:g}s)..."
+                ),
             )
 
         if method == "POST" and path == "/api/assets/ai-edit":
@@ -1381,10 +1394,30 @@ class LokaApiServer:
                 source="override" if use_override else "original",
             )
             saved_regions = save_overlay_regions(proj_root, rel_path, regions)
-            draft_png = render_text_overlay(orig_bytes, saved_regions)
+            raw_layer = body.get("layer_state")
+            if isinstance(raw_layer, dict):
+                active_layer = save_layer_state(proj_root, rel_path, raw_layer)
+            else:
+                active_layer = load_layer_state(proj_root, rel_path)
+            show_text = bool(body.get("show_text", True))
+            draft_png = render_text_overlay(
+                orig_bytes,
+                saved_regions,
+                hide_base=active_layer["hide_base"],
+                show_text=show_text,
+                erase_strokes=active_layer["erase_strokes"],
+                canvas_scale=active_layer["canvas_scale"],
+                pad_x=active_layer["pad_x"],
+                pad_y=active_layer["pad_y"],
+            )
             draft_path = save_draft_image(proj_root, rel_path, draft_png)
             clear_queued_on_draft(proj_root, rel_path)
-            return {"relative_path": rel_path, "draft_path": str(draft_path), "regions": saved_regions}
+            return {
+                "relative_path": rel_path,
+                "draft_path": str(draft_path),
+                "regions": saved_regions,
+                "layer_state": active_layer,
+            }
 
         if method == "POST" and path == "/api/assets/accept-draft":
             raw_dir = str(body.get("project_dir", "")).strip()
@@ -1401,6 +1434,38 @@ class LokaApiServer:
             set_ui_images_review(proj_root, [rel_path], "done")
             return {**info, "overrides_count": len(list_overrides(proj_root))}
 
+        if method == "POST" and path == "/api/assets/accept-drafts-batch":
+            raw_dir = str(body.get("project_dir", "")).strip()
+            rel_paths = body.get("relative_paths")
+            if not isinstance(rel_paths, list) or not rel_paths:
+                raise _ApiError(400, "Select at least one image first.")
+            proj_root, db, project = _open_project_db(raw_dir)
+            try:
+                game_path = project["game_path"]
+                engine_type = project["engine_type"]
+            finally:
+                db.close()
+            applied: list[str] = []
+            skipped = 0
+            errors: list[str] = []
+            for rel_path in dict.fromkeys(str(p).strip() for p in rel_paths if str(p).strip()):
+                if not has_draft_image(proj_root, rel_path):
+                    skipped += 1
+                    continue
+                try:
+                    accept_draft_image(proj_root, game_path, engine_type, rel_path)
+                    applied.append(rel_path)
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"{rel_path}: {exc}")
+            if applied:
+                set_ui_images_review(proj_root, applied, "done")
+            return {
+                "applied": len(applied),
+                "skipped": skipped,
+                "errors": errors,
+                "overrides_count": len(list_overrides(proj_root)),
+            }
+
         if method == "DELETE" and path == "/api/assets/draft":
             raw_dir = str(body.get("project_dir", "")).strip()
             rel_path = str(body.get("relative_path", "")).strip()
@@ -1412,6 +1477,7 @@ class LokaApiServer:
             discarded = discard_draft_image(proj_root, rel_path)
             if clear_regions_flag:
                 clear_overlay_regions(proj_root, rel_path)
+                clear_layer_state(proj_root, rel_path)
             return {"discarded": discarded}
 
         raise _ApiError(404, f"Unknown API route: {method} {path}")

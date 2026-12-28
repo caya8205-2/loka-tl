@@ -25,9 +25,10 @@
 | ![AI and MCP tab with Stage 1 Google Translate controls and Stage 2 lines per request, parallel workers, and request delay](desktop/public/Screenshot%202026-12-28%20095322.png) | ![Deploy tab with stage, apply, export ZIP, uninstall translation, default RPG Maker menu toggle, and custom UI image overrides](desktop/public/Screenshot%202026-12-28%20093338.png) |
 | Set Stage 1 language and workers, configure Stage 2 lines per request, parallel calls, and delay, switch saved LLM profiles, and restore snapshots. | Stage output first, install with automatic backups, toggle default RPG Maker menus, link custom UI overrides, export a ZIP, or uninstall cleanly. |
 
-![UI Assets tab showing the full-width image gallery, status filter chips, selection mode, and quick triage actions](desktop/public/ui-assets-showcase.jpg)
-
-*UI Assets tab displaying a 6-column image gallery with `All`, `Unscanned`, `Skipped`, `Has text`, `Draft`, `Done`, and `Applied` filters, quick triage buttons, batch extraction, and AI scan/edit modals.*
+| UI Assets (Gallery) | UI Assets (Compare & Editor) |
+| --- | --- |
+| ![UI Assets tab showing the full-width image gallery, status filter chips, selection mode, and quick triage actions](desktop/public/ui-assets-showcase.jpg) | ![UI Assets detail view comparing original Japanese button art against the rendered English draft alongside text region and AI edit controls](desktop/public/ui-assets-editor.png) |
+| Browse images in a 6-column grid with `All`, `Unscanned`, `Skipped`, `Has text`, `Draft`, `Done`, and `Applied` filters, quick triage buttons, batch extraction, and AI scan/edit modals. | Compare original vs draft side by side, tweak text region boxes, alignment, size, background, and outline locally with 0 API calls, run Vision Overlay or Native Image Edit, and save as applied. |
 
 ![Stage 2 running in parallel with live chunk logs, MCP config, progress percentage, ETA, Pause, and Cancel](desktop/public/stage2-parallel-progress.png)
 

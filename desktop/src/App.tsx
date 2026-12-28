@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, initClient } from "./api/client";
 import { JobFooterBar } from "./components/JobFooterBar";
 import { TopNav } from "./components/TopNav";
+import { UpdateBanner } from "./components/UpdateBanner";
 import { AiMcpView } from "./views/AiMcpView";
 import { AssetsView } from "./views/AssetsView";
 import { DeployView } from "./views/DeployView";
@@ -43,6 +44,9 @@ export default function App() {
   } | null>(null);
   const statusSeqRef = useRef(0);
   const prevJobStatusRef = useRef<string>("idle");
+  const prevJobProgressRef = useRef<{ id: string; done: number }>({ id: "", done: 0 });
+  const lastLiveRefreshRef = useRef(0);
+  const liveRefreshTimerRef = useRef<number | null>(null);
 
   const applyJobSnapshot = useCallback((next: JobSnapshot) => {
     setJob((prev) => (next.id === prev.id && next.seq < prev.seq ? prev : next));
@@ -120,6 +124,43 @@ export default function App() {
     }, 450);
     return () => window.clearInterval(timer);
   }, [isJobActive, applyJobSnapshot]);
+
+  useEffect(() => {
+    const prev = prevJobProgressRef.current;
+    prevJobProgressRef.current = { id: job.id, done: job.done };
+    if (!isJobActive || job.kind === "init" || job.done <= 0) return;
+    if (prev.id === job.id && prev.done === job.done) return;
+
+    const now = Date.now();
+    const waitMs = Math.max(0, 1000 - (now - lastLiveRefreshRef.current));
+    if (waitMs === 0) {
+      lastLiveRefreshRef.current = now;
+      void refreshProjectState();
+      return;
+    }
+    if (liveRefreshTimerRef.current === null) {
+      liveRefreshTimerRef.current = window.setTimeout(() => {
+        liveRefreshTimerRef.current = null;
+        lastLiveRefreshRef.current = Date.now();
+        void refreshProjectState();
+      }, waitMs);
+    }
+  }, [isJobActive, job.id, job.kind, job.done, refreshProjectState]);
+
+  useEffect(() => {
+    if (!isJobActive && liveRefreshTimerRef.current !== null) {
+      window.clearTimeout(liveRefreshTimerRef.current);
+      liveRefreshTimerRef.current = null;
+    }
+  }, [isJobActive]);
+
+  useEffect(() => {
+    return () => {
+      if (liveRefreshTimerRef.current !== null) {
+        window.clearTimeout(liveRefreshTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const prev = prevJobStatusRef.current;
@@ -301,6 +342,7 @@ export default function App() {
       {(activeTab === "ai" || activeTab === "glossary" || activeTab === "assets" || isJobActive) && (
         <JobFooterBar job={job} onPauseToggle={handlePauseToggle} onCancel={handleCancelJob} />
       )}
+      <UpdateBanner />
     </div>
   );
 }

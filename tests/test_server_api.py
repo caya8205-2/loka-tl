@@ -605,6 +605,28 @@ class TestServerApiAndSettings(unittest.TestCase):
                     )
                     self.assertEqual(st, 200)
                     self.assertTrue(rem["deleted"])
+
+                    # Batch accept-drafts promotes drafted items and skips items without drafts.
+                    st, _ = _http_json(
+                        f"{base_url}/api/assets/render-overlay",
+                        method="POST",
+                        body={"project_dir": str(proj_dir), "relative_path": plain_item["relative_path"], "regions": []},
+                        token=tok,
+                    )
+                    self.assertEqual(st, 200)
+                    st, batch_acc = _http_json(
+                        f"{base_url}/api/assets/accept-drafts-batch",
+                        method="POST",
+                        body={
+                            "project_dir": str(proj_dir),
+                            "relative_paths": [plain_item["relative_path"], enc_item["relative_path"]],
+                        },
+                        token=tok,
+                    )
+                    self.assertEqual(st, 200)
+                    self.assertEqual(batch_acc["applied"], 1)
+                    self.assertEqual(batch_acc["skipped"], 1)
+                    self.assertEqual(batch_acc["errors"], [])
                 finally:
                     server.stop()
 

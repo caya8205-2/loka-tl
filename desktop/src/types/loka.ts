@@ -179,7 +179,21 @@ export interface DryRunResult {
 
 export type UiImageScanStatus = "has_text" | "no_text" | "unscanned";
 export type UiImageReviewStatus = "" | "queued" | "done" | "skip";
-export type OverlayBgMode = "auto" | "solid" | "transparent" | "none";
+export type OverlayBgMode = "auto" | "blend" | "solid" | "transparent" | "none";
+
+export interface EraseStroke {
+  mode: "erase" | "restore";
+  size: number;
+  points: Array<[number, number]>;
+}
+
+export interface OverlayLayerState {
+  hide_base: boolean;
+  erase_strokes: EraseStroke[];
+  canvas_scale?: number;
+  pad_x?: number;
+  pad_y?: number;
+}
 
 export interface UiImageItem {
   relative_path: string;
@@ -220,6 +234,7 @@ export interface UiImagesResponse {
 
 export interface OverlayRegion {
   id: string;
+  kind?: "text" | "erase";
   source_text: string;
   translated_text: string;
   box: [number, number, number, number];

@@ -109,6 +109,16 @@ def _scan_roots(game_root: Path, engine_type: str, subdir: str) -> list[Path]:
     return roots
 
 
+def _resolve_original_file(proj_root: Path, game_root: Path, rel: PurePosixPath) -> Path:
+    """Prefer clean baseline files from `backup/files/` when a patch is already installed."""
+    backup_root = proj_root / "backup" / "files"
+    if backup_root.is_dir():
+        candidate = _resolve_under(backup_root, rel)
+        if candidate.is_file():
+            return candidate
+    return _resolve_under(game_root, rel)
+
+
 def list_ui_images(
     project_dir: Path | str,
     game_dir: Path | str,
@@ -135,10 +145,11 @@ def list_ui_images(
                 continue
             ov_path = overrides_dir / Path(*rel_posix.split("/"))
             has_ov = ov_path.is_file()
+            orig_file = _resolve_original_file(proj_root, game_root, PurePosixPath(rel_posix))
             items.append(
                 {
                     "relative_path": rel_posix,
-                    "size_bytes": p.stat().st_size,
+                    "size_bytes": orig_file.stat().st_size,
                     "encrypted": p.suffix.lower() in _ENCRYPTED_EXTS,
                     "has_override": has_ov,
                     "override_path": str(ov_path) if has_ov else "",
@@ -168,8 +179,10 @@ def prepare_ui_image(
     proj_root = Path(project_dir).resolve()
     game_root = Path(game_dir).resolve()
     rel = _clean_rel_path(relative_path)
-    src_base = (proj_root / "overrides") if from_override else game_root
-    src = _resolve_under(src_base, rel)
+    if from_override:
+        src = _resolve_under(proj_root / "overrides", rel)
+    else:
+        src = _resolve_original_file(proj_root, game_root, rel)
     if not src.is_file():
         raise FileNotFoundError(f"UI image not found: {src}")
 
@@ -372,7 +385,7 @@ def load_decrypted_image_bytes(
     if source == "override":
         src = _resolve_under(proj_root / "overrides", rel)
     elif source == "original":
-        src = _resolve_under(game_root, rel)
+        src = _resolve_original_file(proj_root, game_root, rel)
     else:
         raise ValueError(f"Unknown image source: {source}")
 

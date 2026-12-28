@@ -37,11 +37,14 @@ Thumbs.db
 # React / Tauri desktop frontend
 desktop/node_modules/
 desktop/dist/
+desktop/src-tauri/binaries/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
 desktop/.vite/
 *.tsbuildinfo
 npm-debug.log*
 loka/web_dist/
+RELEASE_NOTES.md
+latest.json
 
 docs/PLAN.md

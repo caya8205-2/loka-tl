@@ -93,11 +93,11 @@ export function TranslationsView({
       });
       setUnits(res.units);
       setTotalMatching(res.total_matching);
-      if (res.units.length === 0) {
-        setSelectedId(null);
-      } else if (!res.units.some((u) => u.id === selectedId)) {
-        setSelectedId(res.units[0].id);
-      }
+      setSelectedId((prev) => {
+        if (res.units.length === 0) return null;
+        if (prev !== null && res.units.some((u) => u.id === prev)) return prev;
+        return res.units[0].id;
+      });
     } catch (err) {
       setBanner({ msg: `Failed to load translations: ${err instanceof Error ? err.message : String(err)}`, tone: "error" });
     } finally {

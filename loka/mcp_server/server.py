@@ -203,6 +203,16 @@ _TOOL_DEFS: list[dict[str, Any]] = [
 
 def build_mcp_client_config(project_dir: Path | str, python_exe: str | None = None) -> dict[str, Any]:
     """Return a ready-to-paste `mcpServers` JSON config snippet for AI agents."""
+    resolved = str(Path(project_dir).resolve())
+    if python_exe is None and getattr(sys, "frozen", False):
+        return {
+            "mcpServers": {
+                "loka-tl": {
+                    "command": sys.executable,
+                    "args": ["mcp", resolved],
+                }
+            }
+        }
     return {
         "mcpServers": {
             "loka-tl": {
@@ -211,7 +221,7 @@ def build_mcp_client_config(project_dir: Path | str, python_exe: str | None = No
                     "-m",
                     "loka.mcp_server",
                     "--project",
-                    str(Path(project_dir).resolve()),
+                    resolved,
                 ],
             }
         }
