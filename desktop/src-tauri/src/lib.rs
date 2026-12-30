@@ -151,6 +151,22 @@ fn spawn_python_backend() -> Result<(BackendInfo, Child), String> {
     ))
 }
 
+fn terminate_backend(proc: &mut Child) {
+    #[cfg(windows)]
+    {
+        let pid = proc.id().to_string();
+        let mut killer = Command::new("taskkill");
+        killer
+            .args(["/PID", &pid, "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        let _ = killer.status();
+    }
+    let _ = proc.kill();
+    let _ = proc.wait();
+}
+
 #[tauri::command]
 fn get_backend_info(state: State<'_, BackendState>) -> BackendInfo {
     state.info.clone()
@@ -160,8 +176,7 @@ fn get_backend_info(state: State<'_, BackendState>) -> BackendInfo {
 fn kill_backend(state: State<'_, BackendState>) {
     if let Ok(mut guard) = state.child.lock() {
         if let Some(mut proc) = guard.take() {
-            let _ = proc.kill();
-            let _ = proc.wait();
+            terminate_backend(&mut proc);
         }
     }
 }
@@ -191,8 +206,7 @@ pub fn run() {
             let state: State<'_, BackendState> = handle.state();
             if let Ok(mut guard) = state.child.lock() {
                 if let Some(mut proc) = guard.take() {
-                    let _ = proc.kill();
-                    let _ = proc.wait();
+                    terminate_backend(&mut proc);
                 }
             };
         }

@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.2.1
+
+Fixes Windows in-app updater and installer file-lock errors on `loka-backend.exe`.
+
+### Fixed
+- Terminated the full `loka-backend.exe` process tree (`taskkill /PID <pid> /T /F`) on app exit and right before update installation so PyInstaller's child Python process is no longer left running as an orphan.
+- Updated the in-app updater (`UpdateBanner`) to finish downloading first and terminate the backend immediately before launching the installer.
+- Added NSIS `NSIS_HOOK_PREINSTALL` and `NSIS_HOOK_PREUNINSTALL` hooks (`desktop/src-tauri/nsis/hooks.nsh`) to stop any lingering `loka-backend.exe` process before overwriting or removing files (including upgrades from v0.1.0 and v0.2.0).
+
 ## v0.2.0
 
 Adds 64-bit Unity (IL2CPP) runtime translation support, deeper offline Unity extraction, project management controls, Stage 2 re-translation, bundled `UnityPy` in release sidecars, and branded Windows NSIS installer assets.

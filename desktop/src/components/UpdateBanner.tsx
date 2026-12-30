@@ -47,22 +47,20 @@ export function UpdateBanner() {
     let total = 0;
     let downloaded = 0;
     try {
-      await invoke("kill_backend").catch(() => {});
-      await update.downloadAndInstall(
-        (ev) => {
-          if (ev.event === "Started") {
-            total = ev.data.contentLength ?? 0;
-          } else if (ev.event === "Progress") {
-            downloaded += ev.data.chunkLength;
-            if (total > 0) {
-              setProgress(Math.min(100, Math.round((downloaded / total) * 100)));
-            }
-          } else if (ev.event === "Finished") {
-            setProgress(100);
+      await update.download((ev) => {
+        if (ev.event === "Started") {
+          total = ev.data.contentLength ?? 0;
+        } else if (ev.event === "Progress") {
+          downloaded += ev.data.chunkLength;
+          if (total > 0) {
+            setProgress(Math.min(100, Math.round((downloaded / total) * 100)));
           }
-        },
-        { restartAfterInstall: true }
-      );
+        } else if (ev.event === "Finished") {
+          setProgress(100);
+        }
+      });
+      await invoke("kill_backend").catch(() => {});
+      await update.install({ restartAfterInstall: true });
     } catch (err) {
       setInstalling(false);
       setError(err instanceof Error ? err.message : String(err));
