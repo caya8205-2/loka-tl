@@ -63,6 +63,7 @@ from loka.server.jobs import JobManager
 from loka.server.settings_store import (
     PROVIDER_OPTIONS,
     add_recent_project,
+    remove_recent_project,
     get_active_profile,
     load_settings,
     provider_label,
@@ -646,6 +647,54 @@ class LokaApiServer:
                 db.close()
             return _build_project_state(proj_root, self._active_bridge_for(proj_root))
 
+        if method == "PATCH" and path == "/api/projects/metadata":
+            raw_dir = str(body.get("project_dir", "")).strip()
+            proj_root, db, project = _open_project_db(raw_dir)
+            try:
+                new_name = body.get("name")
+                new_game_path = body.get("game_path")
+                if new_game_path is not None:
+                    gp = str(new_game_path).strip()
+                    if not gp or not Path(gp).resolve().is_dir():
+                        raise _ApiError(400, f"Game folder not found: {gp}")
+                db.update_project_metadata(
+                    project["id"],
+                    name=str(new_name) if new_name is not None else None,
+                    game_path=str(new_game_path) if new_game_path is not None else None,
+                )
+            finally:
+                db.close()
+            return _build_project_state(proj_root, self._active_bridge_for(proj_root))
+
+        if method == "POST" and path == "/api/projects/delete":
+            raw_dir = str(body.get("project_dir", "")).strip()
+            if not raw_dir:
+                raise _ApiError(400, "Project folder is required.")
+            delete_files = bool(body.get("delete_files", False))
+            proj_root = Path(raw_dir).resolve()
+            if delete_files:
+                if self.jobs.is_active():
+                    raise _ApiError(409, "Wait for or cancel the active background job before deleting a project.")
+                if (
+                    len(proj_root.parts) <= 2
+                    or proj_root == Path.home().resolve()
+                    or not proj_root.is_dir()
+                    or not (proj_root / "project.db").is_file()
+                ):
+                    raise _ApiError(
+                        400,
+                        f"Refusing to delete: folder is not a valid loka workspace (missing project.db): {proj_root}",
+                    )
+                if self._active_bridge_for(proj_root) is not None:
+                    self._stop_bridge()
+                shutil.rmtree(proj_root)
+            remove_recent_project(proj_root)
+            return {
+                "deleted_files": delete_files,
+                "project_dir": str(proj_root),
+                "settings": _build_settings_payload(),
+            }
+
         # Translation units
         if method == "GET" and path == "/api/units":
             raw_dir = self._qstr(query, "project_dir").strip()
@@ -880,6 +929,7 @@ class LokaApiServer:
                     context_file=str(body.get("context_file", "")).strip() or None,
                     batch_size=max(1, min(100, int(body.get("batch_size", 25) or 25))),
                     include_flagged=bool(body.get("include_flagged", False)),
+                    retranslate=bool(body.get("retranslate", False)),
                     dry_run=True,
                 )
             finally:
@@ -903,6 +953,7 @@ class LokaApiServer:
             context_file = str(body.get("context_file", "")).strip() or None
             batch_size = max(1, min(100, int(body.get("batch_size", 25) or 25)))
             include_flagged = bool(body.get("include_flagged", False))
+            retranslate_ai = bool(body.get("retranslate", False))
             workers = max(1, min(8, int(body.get("workers", 1) or 1)))
             request_delay = round(max(0.0, min(60.0, float(body.get("request_delay", 0.0) or 0.0))), 2)
             save_run_prefs(
@@ -921,6 +972,7 @@ class LokaApiServer:
                         context_file=context_file,
                         batch_size=batch_size,
                         include_flagged=include_flagged,
+                        retranslate=retranslate_ai,
                         workers=workers,
                         request_delay=request_delay,
                         create_snapshot=True,
@@ -991,6 +1043,7 @@ class LokaApiServer:
                     online_fallback=bool(body.get("online_fallback", True)),
                     bridge_url=bridge_url,
                     compile_fallback=bool(body.get("compile_fallback", False)),
+                    dump_asset_bundles=bool(body.get("dump_asset_bundles", False)),
                 )
                 ov_stats = stage_overrides(proj_root / "overrides", staging_dir)
                 stage_stats["overrides_applied"] = ov_stats["overrides_applied"]
@@ -1042,9 +1095,13 @@ class LokaApiServer:
             raw_dir = str(body.get("project_dir", "")).strip()
             _, db, project = _open_project_db(raw_dir)
             try:
-                if project["engine_type"] != "unity_mono":
-                    raise _ApiError(400, "Runtime import is only available for Unity (Mono) projects.")
-                return UnityMonoAdapter().sync_runtime_captures(
+                engine = project["engine_type"]
+                if engine not in ("unity_mono", "unity_il2cpp"):
+                    raise _ApiError(400, "Runtime import is only available for Unity (Mono / IL2CPP) projects.")
+                adapter = get_adapter(engine)
+                if adapter is None or not hasattr(adapter, "sync_runtime_captures"):
+                    raise _ApiError(400, f"No runtime sync handler for '{engine}'.")
+                return adapter.sync_runtime_captures(
                     project["game_path"],
                     db,
                     project["id"],

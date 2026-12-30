@@ -176,6 +176,14 @@ export const api = {
     request<ProjectState>("GET", `/api/projects/state?project_dir=${encodeURIComponent(project_dir)}`),
   updateLanguages: (payload: { project_dir: string; source_lang?: string; target_lang?: string }) =>
     request<ProjectState>("PATCH", "/api/projects/languages", payload),
+  updateProjectMetadata: (payload: { project_dir: string; name?: string; game_path?: string }) =>
+    request<ProjectState>("PATCH", "/api/projects/metadata", payload),
+  deleteProject: (payload: { project_dir: string; delete_files: boolean }) =>
+    request<{ deleted_files: boolean; project_dir: string; settings: AppSettings }>(
+      "POST",
+      "/api/projects/delete",
+      payload
+    ),
 
   listUnits: (params: {
     project_dir: string;
@@ -239,6 +247,7 @@ export const api = {
     context_file?: string;
     batch_size: number;
     include_flagged: boolean;
+    retranslate?: boolean;
   }) => request<DryRunResult>("POST", "/api/ai/dry-run", payload),
   runAiEdit: (payload: {
     project_dir: string;
@@ -246,6 +255,7 @@ export const api = {
     context_file?: string;
     batch_size: number;
     include_flagged: boolean;
+    retranslate?: boolean;
     workers?: number;
     request_delay?: number;
   }) => request<JobSnapshot>("POST", "/api/ai/run", payload),
@@ -263,6 +273,7 @@ export const api = {
     force_default_menu?: boolean;
     online_fallback: boolean;
     compile_fallback: boolean;
+    dump_asset_bundles?: boolean;
   }) => request<Record<string, unknown>>("POST", "/api/deploy/stage", payload),
   deployApply: (payload: {
     project_dir: string;
@@ -270,6 +281,7 @@ export const api = {
     force_default_menu?: boolean;
     online_fallback: boolean;
     compile_fallback: boolean;
+    dump_asset_bundles?: boolean;
   }) => request<Record<string, unknown>>("POST", "/api/deploy/apply", payload),
   deployRestore: (project_dir: string) =>
     request<Record<string, unknown>>("POST", "/api/deploy/restore", { project_dir }),
@@ -280,17 +292,20 @@ export const api = {
     force_default_menu?: boolean;
     online_fallback: boolean;
     compile_fallback: boolean;
+    dump_asset_bundles?: boolean;
   }) => request<{ zip_path: string; size_bytes: number; stage: Record<string, unknown> }>(
     "POST",
     "/api/deploy/export-zip",
     payload
   ),
   syncRuntime: (project_dir: string) =>
-    request<{ added_units: number; added_occurrences: number; imported_mtl: number; flagged: number }>(
-      "POST",
-      "/api/deploy/sync-runtime",
-      { project_dir }
-    ),
+    request<{
+      added_units: number;
+      added_occurrences: number;
+      imported_mtl: number;
+      flagged: number;
+      dumped_bundles?: number;
+    }>("POST", "/api/deploy/sync-runtime", { project_dir }),
   toggleBridge: (project_dir: string) =>
     request<{ running: boolean; url: string }>("POST", "/api/deploy/bridge/toggle", { project_dir }),
 

@@ -81,7 +81,7 @@ jobs:
           workspaces: desktop/src-tauri -> target
 
       - name: Install Python build dependencies
-        run: python -m pip install --upgrade pip pillow pyinstaller
+        run: python -m pip install --upgrade pip pillow pyinstaller UnityPy
 
       - name: Build bundled Python sidecar (Windows)
         run: python scripts/build_sidecar.py
@@ -163,7 +163,7 @@ jobs:
             libssl-dev
 
       - name: Install Python build dependencies
-        run: python -m pip install --upgrade pip pillow pyinstaller
+        run: python -m pip install --upgrade pip pillow pyinstaller UnityPy
 
       - name: Build bundled Python sidecar (Linux)
         run: python scripts/build_sidecar.py
@@ -236,9 +236,7 @@ jobs:
           files: |
             dist/windows/*.exe
             dist/windows/*.zip
-            dist/windows/*.sig
             dist/linux/**/*.deb
             dist/linux/**/*.AppImage
             dist/linux/**/*.tar.gz
-            dist/linux/**/*.sig
             latest.json

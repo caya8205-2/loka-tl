@@ -27,14 +27,15 @@ class TestMasking(unittest.TestCase):
 
     def test_unity_mono_placeholders_and_richtext(self) -> None:
         src = "<color=#ff0000>{0}</color> を {1:0.0} 回使った"
-        res = mask_tags(src, engine="unity_mono")
-        self.assertEqual(res.tokens, ["<color=#ff0000>", "{0}", "</color>", "{1:0.0}"])
-        restored, errors = unmask_tags(
-            "Used [[T0]][[T1]][[T2]] [[T3]] times",
-            res.tokens,
-        )
-        self.assertEqual(errors, [])
-        self.assertEqual(restored, "Used <color=#ff0000>{0}</color> {1:0.0} times")
+        for eng in ("unity_mono", "unity_il2cpp"):
+            res = mask_tags(src, engine=eng)
+            self.assertEqual(res.tokens, ["<color=#ff0000>", "{0}", "</color>", "{1:0.0}"])
+            restored, errors = unmask_tags(
+                "Used [[T0]][[T1]][[T2]] [[T3]] times",
+                res.tokens,
+            )
+            self.assertEqual(errors, [])
+            self.assertEqual(restored, "Used <color=#ff0000>{0}</color> {1:0.0} times")
 
     def test_unmask_validation_errors(self) -> None:
         tokens = [r"\N[1]", r"\C[0]"]

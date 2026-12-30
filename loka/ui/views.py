@@ -2489,7 +2489,7 @@ class DeployView(QWidget):
         is_rpgm = engine in ("rpgm_mv", "rpgm_mz")
         self.word_wrap_chk.setVisible(is_rpgm)
         self.word_wrap_help.setVisible(is_rpgm)
-        self.unity_opts_wrap.setVisible(engine == "unity_mono")
+        self.unity_opts_wrap.setVisible(engine in ("unity_mono", "unity_il2cpp"))
         has_backup = (self._project_dir / "backup" / "manifest.json").is_file()
         self.restore_btn.setEnabled(has_backup)
 
@@ -2514,8 +2514,9 @@ class DeployView(QWidget):
         if not self._db_path or not self._project:
             return
         try:
+            adapter = get_adapter(self._project.get("engine_type", "")) or UnityMonoAdapter()
             with ProjectDB(self._db_path) as db:
-                stats = UnityMonoAdapter().sync_runtime_captures(
+                stats = adapter.sync_runtime_captures(
                     self._project["game_path"],
                     db,
                     self._project["id"],

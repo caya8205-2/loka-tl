@@ -26,6 +26,7 @@ export function DeployView({ projectState, onDataChanged, onOpenAssets }: Deploy
   const [forceDefaultMenu, setForceDefaultMenu] = useState(false);
   const [onlineFallback, setOnlineFallback] = useState(true);
   const [compileFallback, setCompileFallback] = useState(false);
+  const [dumpAssetBundles, setDumpAssetBundles] = useState(false);
   const [busy, setBusy] = useState(false);
   const [log, setLog] = useState("");
   const [banner, setBanner] = useState<{ msg: string; tone: "info" | "ok" | "error" } | null>(null);
@@ -47,7 +48,9 @@ export function DeployView({ projectState, onDataChanged, onOpenAssets }: Deploy
   const projectDir = projectState.project_dir;
   const engine = projectState.project.engine_type;
   const isRpgm = engine === "rpgm_mv" || engine === "rpgm_mz";
-  const isUnity = engine === "unity_mono";
+  const isUnityMono = engine === "unity_mono";
+  const isUnityIl2Cpp = engine === "unity_il2cpp";
+  const isUnity = isUnityMono || isUnityIl2Cpp;
   const backupSummary = projectState.backup_summary;
   const hasBackup = backupSummary?.has_backup ?? projectState.has_backup;
   const patchInstalled = backupSummary?.patch_installed ?? Boolean(projectState.patch_installed);
@@ -62,6 +65,7 @@ export function DeployView({ projectState, onDataChanged, onOpenAssets }: Deploy
     force_default_menu: forceDefaultMenu,
     online_fallback: onlineFallback,
     compile_fallback: compileFallback,
+    dump_asset_bundles: isUnityIl2Cpp ? dumpAssetBundles : false,
   };
 
   const runStage = async () => {
@@ -139,8 +143,12 @@ export function DeployView({ projectState, onDataChanged, onOpenAssets }: Deploy
     try {
       const res = await api.syncRuntime(projectDir);
       setLog(JSON.stringify(res, null, 2));
+      const bundleNote =
+        res.dumped_bundles && res.dumped_bundles > 0
+          ? ` (from ${res.dumped_bundles} captured AssetBundle${res.dumped_bundles === 1 ? "" : "s"})`
+          : "";
       setBanner({
-        msg: `Imported new text found while playing: +${res.added_units} units, imported=${res.imported_mtl}.`,
+        msg: `Imported new text found while playing: +${res.added_units} units, imported=${res.imported_mtl}${bundleNote}.`,
         tone: "ok",
       });
       onDataChanged();
@@ -248,15 +256,29 @@ export function DeployView({ projectState, onDataChanged, onOpenAssets }: Deploy
                   </p>
                 </div>
 
-                <div className="border-t border-[var(--hairline)] pt-4">
-                  <div className="mb-2.5 text-[12px] font-medium text-[var(--muted)]">Advanced (troubleshooting)</div>
-                  <SettingSwitchRow
-                    title="Rebuild plugin for this specific Unity version (requires .NET SDK)"
-                    description="Leave off in most cases. Only enable if the default plugin fails to load in an older or unusual Unity game."
-                    checked={compileFallback}
-                    onChange={setCompileFallback}
-                  />
-                </div>
+                {isUnityIl2Cpp && (
+                  <div className="border-t border-[var(--hairline)] pt-4">
+                    <div className="mb-2.5 text-[12px] font-medium text-[var(--muted)]">Advanced (encrypted AssetBundles)</div>
+                    <SettingSwitchRow
+                      title="Capture decrypted AssetBundles on launch"
+                      description="For IL2CPP games whose dialogue lives inside encrypted AssetBundles. Turn on, Apply, launch the game until the menu or first chapter loads, close it, then click 'Import new text found while playing'. Turn off again for normal play."
+                      checked={dumpAssetBundles}
+                      onChange={setDumpAssetBundles}
+                    />
+                  </div>
+                )}
+
+                {isUnityMono && (
+                  <div className="border-t border-[var(--hairline)] pt-4">
+                    <div className="mb-2.5 text-[12px] font-medium text-[var(--muted)]">Advanced (troubleshooting)</div>
+                    <SettingSwitchRow
+                      title="Rebuild plugin for this specific Unity version (requires .NET SDK)"
+                      description="Leave off in most cases. Only enable if the default plugin fails to load in an older or unusual Unity game."
+                      checked={compileFallback}
+                      onChange={setCompileFallback}
+                    />
+                  </div>
+                )}
               </div>
             )}
 

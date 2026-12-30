@@ -210,6 +210,7 @@ def _cmd_apply(args: argparse.Namespace) -> int:
             online_fallback=not args.no_online_fallback,
             bridge_url=args.bridge_url,
             compile_fallback=args.compile_fallback,
+            dump_asset_bundles=args.dump_bundles,
         )
         ov_stats = stage_overrides(proj_root / "overrides", staging_dir)
         stage_stats["overrides_applied"] = ov_stats["overrides_applied"]
@@ -273,6 +274,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
             online_fallback=not args.no_online_fallback,
             bridge_url=args.bridge_url,
             compile_fallback=args.compile_fallback,
+            dump_asset_bundles=args.dump_bundles,
         )
         ov_stats = stage_overrides(proj_root / "overrides", staging_dir)
         stage_stats["overrides_applied"] = ov_stats["overrides_applied"]
@@ -405,6 +407,7 @@ def _cmd_ai_edit(args: argparse.Namespace) -> int:
             context_window=args.context_window,
             limit=args.limit,
             include_flagged=args.include_flagged,
+            retranslate=args.retranslate,
             workers=args.workers,
             request_delay=args.delay,
             create_snapshot=not args.no_snapshot,
@@ -520,10 +523,15 @@ def _cmd_ui(args: argparse.Namespace) -> int:
 def _cmd_sync(args: argparse.Namespace) -> int:
     _, db, project = _open_project(args.project_dir)
     try:
-        if project["engine_type"] != "unity_mono":
-            print("sync is only supported for unity_mono projects.", file=sys.stderr)
+        engine = project["engine_type"]
+        if engine not in ("unity_mono", "unity_il2cpp"):
+            print("sync is only supported for Unity (Mono / IL2CPP) projects.", file=sys.stderr)
             return 2
-        stats = UnityMonoAdapter().sync_runtime_captures(project["game_path"], db, project["id"])
+        adapter = get_adapter(engine)
+        if adapter is None or not hasattr(adapter, "sync_runtime_captures"):
+            print(f"No runtime sync handler for '{engine}'.", file=sys.stderr)
+            return 2
+        stats = adapter.sync_runtime_captures(project["game_path"], db, project["id"])
         _print_json(stats)
         return 0
     finally:
@@ -595,6 +603,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_apply.add_argument("--no-online-fallback", action="store_true")
     p_apply.add_argument("--bridge-url", default="")
     p_apply.add_argument("--compile-fallback", action="store_true")
+    p_apply.add_argument(
+        "--dump-bundles",
+        action="store_true",
+        help="Unity IL2CPP: capture decrypted AssetBundles into Translator/dumped_bundles on launch.",
+    )
     p_apply.add_argument("--stage-only", action="store_true")
     p_apply.set_defaults(func=_cmd_apply)
 
@@ -614,6 +627,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--no-online-fallback", action="store_true")
     p_exp.add_argument("--bridge-url", default="")
     p_exp.add_argument("--compile-fallback", action="store_true")
+    p_exp.add_argument(
+        "--dump-bundles",
+        action="store_true",
+        help="Unity IL2CPP: capture decrypted AssetBundles into Translator/dumped_bundles on launch.",
+    )
     p_exp.set_defaults(func=_cmd_export)
 
     p_gloss = sub.add_parser("glossary", help="Manage project glossary entries.")
@@ -670,6 +688,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ai.add_argument("--context-window", type=int, default=5)
     p_ai.add_argument("--limit", type=int, default=None)
     p_ai.add_argument("--include-flagged", action="store_true")
+    p_ai.add_argument(
+        "--retranslate",
+        action="store_true",
+        help="Re-run AI post-editing on already AI-edited lines (preserves manual edits).",
+    )
     p_ai.add_argument("--no-snapshot", action="store_true")
     p_ai.add_argument("--dry-run", action="store_true")
     p_ai.set_defaults(func=_cmd_ai_edit)

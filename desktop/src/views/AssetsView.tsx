@@ -186,7 +186,9 @@ export function AssetsView({
   const effectiveModelLabel = modelOverride.trim() || selectedProfile?.model || selectedProfile?.name || "no model";
 
   const projectDir = projectState?.project_dir ?? "";
-  const isUnity = projectState?.project.engine_type === "unity_mono";
+  const isUnity =
+    projectState?.project.engine_type === "unity_mono" ||
+    projectState?.project.engine_type === "unity_il2cpp";
   const isJobActive =
     job.status === "running" || job.status === "paused" || job.status === "cancelling";
   const isScanningAssets = job.kind === "assets_scan" && isJobActive;

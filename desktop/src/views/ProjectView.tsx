@@ -1,15 +1,18 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  AlertCircleIcon,
   CheckmarkCircle02Icon,
+  Delete02Icon,
   FolderAddIcon,
   FolderOpenIcon,
   Search01Icon,
+  SlidersHorizontalIcon,
 } from "@hugeicons/core-free-icons";
 import { api, pickFolder } from "../api/client";
 import { SelectDropdown } from "../components/SelectDropdown";
 import { StatusBanner } from "../components/StatusBanner";
-import type { DetectionResult, ProjectState, UnitStatus } from "../types/loka";
+import type { AppSettings, DetectionResult, ProjectState, UnitStatus } from "../types/loka";
 import { SOURCE_LANGUAGES, TARGET_LANGUAGES } from "../types/loka";
 
 interface ProjectViewProps {
@@ -26,6 +29,8 @@ interface ProjectViewProps {
     workspace_dir: string;
   }) => Promise<void>;
   onJumpToStatus: (status: UnitStatus | "") => void;
+  onProjectUpdated: (next: ProjectState) => void;
+  onProjectDeleted: (dir: string, nextSettings: AppSettings) => void;
 }
 
 const STAT_DEFS: ReadonlyArray<{ key: string; label: string; isStatus?: boolean }> = [
@@ -48,6 +53,8 @@ export function ProjectView({
   onOpenProject,
   onStartInit,
   onJumpToStatus,
+  onProjectUpdated,
+  onProjectDeleted,
 }: ProjectViewProps) {
   const [gamePath, setGamePath] = useState("");
   const [workspaceDir, setWorkspaceDir] = useState(defaultWorkspace);
@@ -57,6 +64,106 @@ export function ProjectView({
   const [detection, setDetection] = useState<DetectionResult | null>(null);
   const [detecting, setDetecting] = useState(false);
   const [banner, setBanner] = useState<{ msg: string; tone: "info" | "ok" | "error" } | null>(null);
+
+  const [editOpen, setEditOpen] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [editGamePath, setEditGamePath] = useState("");
+  const [editDetect, setEditDetect] = useState<DetectionResult | null>(null);
+  const [editBusy, setEditBusy] = useState(false);
+
+  const [deleteTarget, setDeleteTarget] = useState<{ dir: string; label: string; isActive: boolean } | null>(null);
+  const [deleteMode, setDeleteMode] = useState<"recent" | "workspace">("recent");
+  const [deleteBusy, setDeleteBusy] = useState(false);
+
+  useEffect(() => {
+    if (!editOpen && !deleteTarget) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        if (editOpen && !editBusy) setEditOpen(false);
+        if (deleteTarget && !deleteBusy) setDeleteTarget(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editOpen, editBusy, deleteTarget, deleteBusy]);
+
+  const openEditModal = () => {
+    if (!projectState) return;
+    setEditName(projectState.project.name);
+    setEditGamePath(projectState.project.game_path);
+    setEditDetect(null);
+    setEditOpen(true);
+  };
+
+  const handleBrowseEditGame = async () => {
+    try {
+      const dir = await pickFolder(editGamePath);
+      if (!dir) return;
+      setEditGamePath(dir);
+      try {
+        const res = await api.detectGame(dir);
+        setEditDetect(res);
+      } catch {
+        setEditDetect(null);
+      }
+    } catch (err) {
+      setBanner({ msg: err instanceof Error ? err.message : String(err), tone: "error" });
+    }
+  };
+
+  const handleSaveEdit = async () => {
+    if (!projectState) return;
+    const trimmedName = editName.trim();
+    const trimmedPath = editGamePath.trim();
+    if (!trimmedName || !trimmedPath) {
+      setBanner({ msg: "Project name and game folder path are required.", tone: "error" });
+      return;
+    }
+    setEditBusy(true);
+    try {
+      const updated = await api.updateProjectMetadata({
+        project_dir: projectState.project_dir,
+        name: trimmedName,
+        game_path: trimmedPath,
+      });
+      onProjectUpdated(updated);
+      setEditOpen(false);
+      setBanner({ msg: `Updated project settings for '${updated.project.name}'.`, tone: "ok" });
+    } catch (err) {
+      setBanner({ msg: err instanceof Error ? err.message : String(err), tone: "error" });
+    } finally {
+      setEditBusy(false);
+    }
+  };
+
+  const openDeleteModal = (dir: string, label: string) => {
+    const isActive = Boolean(projectState && projectState.project_dir.toLowerCase() === dir.toLowerCase());
+    setDeleteMode("recent");
+    setDeleteTarget({ dir, label, isActive });
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    try {
+      const res = await api.deleteProject({
+        project_dir: deleteTarget.dir,
+        delete_files: deleteMode === "workspace",
+      });
+      onProjectDeleted(res.project_dir, res.settings);
+      setBanner({
+        msg: res.deleted_files
+          ? `Deleted workspace folder '${deleteTarget.label}' permanently.`
+          : `Removed '${deleteTarget.label}' from Recent projects (files kept on disk).`,
+        tone: "ok",
+      });
+      setDeleteTarget(null);
+    } catch (err) {
+      setBanner({ msg: err instanceof Error ? err.message : String(err), tone: "error" });
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
 
   const runDetect = async (targetPath = gamePath) => {
     const clean = targetPath.trim();
@@ -213,7 +320,7 @@ export function ProjectView({
                 </div>
               ) : (
                 <p className="text-[12px] text-[var(--muted)]">
-                  Supports Unity (Mono), RPG Maker MV / MZ, and Ren&apos;Py. Read-only scan.
+                  Supports Unity (Mono / IL2CPP x64), RPG Maker MV / MZ, and Ren&apos;Py. Read-only scan.
                 </p>
               )}
             </div>
@@ -277,15 +384,41 @@ export function ProjectView({
           {/* Right: active project stats + recent projects */}
           <div className="flex min-w-0 flex-col gap-5 xl:col-span-5">
             <section className="loka-card flex min-w-0 flex-col gap-4 p-6">
-              <div>
-                <h2 className="text-[15px] font-semibold text-[var(--ink)]">
-                  {projectState ? `Active project: ${projectState.project.name}` : "Active project"}
-                </h2>
-                <p className="mt-0.5 break-all font-mono-ui text-[11.5px] text-[var(--muted)]">
-                  {projectState
-                    ? `${projectState.project.engine_type} | ${projectState.project.source_lang} -> ${projectState.project.target_lang} | ${projectState.project.game_path}`
-                    : "No project opened yet."}
-                </p>
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h2 className="truncate text-[15px] font-semibold text-[var(--ink)]">
+                    {projectState ? `Active project: ${projectState.project.name}` : "Active project"}
+                  </h2>
+                  <p className="mt-0.5 break-all font-mono-ui text-[11.5px] text-[var(--muted)]">
+                    {projectState
+                      ? `${projectState.project.engine_type} | ${projectState.project.source_lang} -> ${projectState.project.target_lang} | ${projectState.project.game_path}`
+                      : "No project opened yet."}
+                  </p>
+                </div>
+                {projectState && (
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={jobBusy}
+                      onClick={openEditModal}
+                      title="Rename project or relink game folder"
+                      className="loka-btn h-8 px-2.5 text-[12px]"
+                    >
+                      <HugeiconsIcon icon={SlidersHorizontalIcon} size={14} strokeWidth={1.8} />
+                      <span>Edit</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={jobBusy}
+                      onClick={() => openDeleteModal(projectState.project_dir, projectState.project.name)}
+                      title="Remove from recent list or delete workspace"
+                      className="loka-btn loka-btn-danger h-8 px-2.5 text-[12px]"
+                    >
+                      <HugeiconsIcon icon={Delete02Icon} size={14} strokeWidth={1.8} />
+                      <span>Delete</span>
+                    </button>
+                  </div>
+                )}
               </div>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                 {STAT_DEFS.map((st) => {
@@ -336,21 +469,35 @@ export function ProjectView({
                     const isCurrent = projectState?.project_dir === dir;
                     const folderName = dir.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? dir;
                     return (
-                      <button
+                      <div
                         key={dir}
-                        type="button"
-                        onClick={() => onOpenProject(dir)}
-                        className={`flex w-full cursor-pointer flex-col items-start rounded-lg border px-3.5 py-2.5 text-left transition-colors ${
+                        className={`flex w-full items-center gap-2 rounded-lg border pr-2 transition-colors ${
                           isCurrent
                             ? "border-[var(--accent)] bg-[var(--accent-soft)]"
                             : "border-[var(--hairline)] bg-[var(--canvas-soft)] hover:border-[var(--hairline-strong)]"
                         }`}
                       >
-                        <span className="text-[13px] font-medium text-[var(--ink)]">{folderName}</span>
-                        <span className="mt-0.5 w-full truncate font-mono-ui text-[11.5px] text-[var(--muted)]">
-                          {dir}
-                        </span>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenProject(dir)}
+                          className="flex min-w-0 flex-1 cursor-pointer flex-col items-start px-3.5 py-2.5 text-left"
+                        >
+                          <span className="truncate text-[13px] font-medium text-[var(--ink)]">{folderName}</span>
+                          <span className="mt-0.5 w-full truncate font-mono-ui text-[11.5px] text-[var(--muted)]">
+                            {dir}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={jobBusy}
+                          onClick={() => openDeleteModal(dir, isCurrent && projectState ? projectState.project.name : folderName)}
+                          aria-label={`Remove or delete ${folderName}`}
+                          title="Remove from recent list or delete workspace"
+                          className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--muted)] transition-colors hover:bg-[var(--semantic-err-bg)] hover:text-[var(--semantic-err)] disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          <HugeiconsIcon icon={Delete02Icon} size={15} strokeWidth={1.8} />
+                        </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -359,6 +506,183 @@ export function ProjectView({
           </div>
         </div>
       </div>
+
+      {/* Edit project modal (rename + relink game folder) */}
+      {editOpen && projectState && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+          onMouseDown={(ev) => {
+            if (ev.target === ev.currentTarget && !editBusy) setEditOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="edit-project-title"
+            className="loka-card flex w-full max-w-lg flex-col gap-4 p-6"
+          >
+            <div>
+              <h2 id="edit-project-title" className="text-[16px] font-semibold text-[var(--ink)]">
+                Manage project
+              </h2>
+              <p className="mt-1 text-[12.5px] text-[var(--body)]">
+                Rename this project or relink its game folder if you moved the game directory.
+              </p>
+            </div>
+
+            <label className="flex flex-col gap-1.5">
+              <span className="text-[12px] font-medium text-[var(--muted)]">Project name</span>
+              <input
+                type="text"
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                className="loka-input"
+              />
+            </label>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[12px] font-medium text-[var(--muted)]">Game folder path</span>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={editGamePath}
+                  onChange={(e) => {
+                    setEditGamePath(e.target.value);
+                    setEditDetect(null);
+                  }}
+                  className="loka-input min-w-0 flex-1 font-mono-ui text-[12.5px]"
+                />
+                <button type="button" onClick={handleBrowseEditGame} className="loka-btn">
+                  <HugeiconsIcon icon={FolderOpenIcon} size={14} strokeWidth={1.8} />
+                  <span>Browse</span>
+                </button>
+              </div>
+              {editDetect && editDetect.engine_id !== projectState.project.engine_type && (
+                <div className="mt-1 flex items-start gap-2 rounded-lg border border-[var(--semantic-err)]/40 bg-[var(--semantic-err-bg)] px-3 py-2 text-[12px] text-[var(--semantic-err)]">
+                  <HugeiconsIcon icon={AlertCircleIcon} size={15} strokeWidth={1.9} className="mt-0.5 shrink-0" />
+                  <span>
+                    Detected {editDetect.display_name} ({editDetect.engine_id}), but this project uses{" "}
+                    {projectState.project.engine_type}. Make sure you picked the right game folder.
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-[var(--hairline)] pt-3">
+              <button
+                type="button"
+                disabled={editBusy}
+                onClick={() => setEditOpen(false)}
+                className="loka-btn"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={editBusy || !editName.trim() || !editGamePath.trim()}
+                onClick={handleSaveEdit}
+                className="loka-btn loka-btn-primary"
+              >
+                {editBusy ? "Saving..." : "Save changes"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete project modal (2 options: remove from recent list vs delete workspace permanently) */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+          onMouseDown={(ev) => {
+            if (ev.target === ev.currentTarget && !deleteBusy) setDeleteTarget(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-project-title"
+            className="loka-card flex w-full max-w-lg flex-col gap-4 p-6"
+          >
+            <div>
+              <h2 id="delete-project-title" className="text-[16px] font-semibold text-[var(--ink)]">
+                Delete project: {deleteTarget.label}
+              </h2>
+              <p className="mt-1 break-all font-mono-ui text-[11.5px] text-[var(--muted)]">
+                {deleteTarget.dir}
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-2.5">
+              <button
+                type="button"
+                onClick={() => setDeleteMode("recent")}
+                className={`flex w-full cursor-pointer flex-col gap-1 rounded-xl border p-3.5 text-left transition-colors ${
+                  deleteMode === "recent"
+                    ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                    : "border-[var(--hairline)] bg-[var(--canvas-soft)] hover:border-[var(--hairline-strong)]"
+                }`}
+              >
+                <span className="text-[13px] font-semibold text-[var(--ink)]">
+                  Remove from Recent projects only
+                </span>
+                <span className="text-[12px] text-[var(--body)]">
+                  Hides this project from the list. Your SQLite database, UI overrides, and backups stay safely on disk.
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDeleteMode("workspace")}
+                className={`flex w-full cursor-pointer flex-col gap-1 rounded-xl border p-3.5 text-left transition-colors ${
+                  deleteMode === "workspace"
+                    ? "border-[var(--semantic-err)] bg-[var(--semantic-err-bg)]"
+                    : "border-[var(--hairline)] bg-[var(--canvas-soft)] hover:border-[var(--hairline-strong)]"
+                }`}
+              >
+                <span className="text-[13px] font-semibold text-[var(--semantic-err)]">
+                  Delete workspace folder permanently
+                </span>
+                <span className="text-[12px] text-[var(--body)]">
+                  Permanently deletes project.db, translations, UI overrides, and backups in this workspace folder. Your original game folder is not deleted.
+                </span>
+              </button>
+            </div>
+
+            {deleteMode === "workspace" && deleteTarget.isActive && projectState?.patch_installed && (
+              <div className="flex items-start gap-2 rounded-lg border border-[var(--semantic-err)]/45 bg-[var(--semantic-err-bg)] px-3 py-2.5 text-[12px] text-[var(--semantic-err)]">
+                <HugeiconsIcon icon={AlertCircleIcon} size={15} strokeWidth={1.9} className="mt-0.5 shrink-0" />
+                <span>
+                  A translation patch is currently installed in the game folder. Uninstall it in the Deploy tab first if you want to restore original files before deleting the backup.
+                </span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 border-t border-[var(--hairline)] pt-3">
+              <button
+                type="button"
+                disabled={deleteBusy}
+                onClick={() => setDeleteTarget(null)}
+                className="loka-btn"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleteBusy}
+                onClick={handleConfirmDelete}
+                className={`loka-btn ${deleteMode === "workspace" ? "loka-btn-danger" : "loka-btn-primary"}`}
+              >
+                {deleteBusy
+                  ? "Working..."
+                  : deleteMode === "workspace"
+                    ? "Delete permanently"
+                    : "Remove from list"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

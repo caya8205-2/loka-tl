@@ -681,6 +681,70 @@ class TestAiPostEditor(unittest.TestCase):
                 self.assertEqual(res["errors"], [])
                 self.assertEqual(len(db.list_glossary(pid)), 3)
 
+    def test_post_editor_retranslate_overwrites_ai_preserves_manual(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with ProjectDB(Path(tmp) / "project.db") as db:
+                pid = db.create_or_update_project(
+                    name="RetranslateAI",
+                    game_path=tmp,
+                    engine_type="unity_il2cpp",
+                    source_lang="ja",
+                    target_lang="en",
+                )
+                db.upsert_extracted(
+                    pid,
+                    [
+                        ExtractedOccurrence("こんにちは", "UnityRuntime", "r[0]", 0, "runtime_capture"),
+                        ExtractedOccurrence("ありがとう", "UnityRuntime", "r[1]", 1, "runtime_capture"),
+                    ],
+                    engine_type="unity_il2cpp",
+                )
+                units = db.get_pending_units(pid)
+                db.save_mtl_results(
+                    pid,
+                    [
+                        {"unit_id": units[0].id, "mtl_text": "Hello", "status": STATUS_MTL_DONE},
+                        {"unit_id": units[1].id, "mtl_text": "Thanks", "status": STATUS_MTL_DONE},
+                    ],
+                )
+                db.save_ai_edits(
+                    pid,
+                    [{"unit_id": units[0].id, "text": "Hi (v1)"}],
+                    engine_type="unity_il2cpp",
+                )
+                db.set_manual_edit(pid, units[1].id, "Thank you (manual)")
+
+                def fake_http(_url: str, _hdrs: dict[str, str], _payload: dict[str, Any], _timeout: int) -> dict[str, Any]:
+                    return {
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": json.dumps(
+                                        {"edits": [{"unit_id": units[0].id, "text": "Hello there (v2)"}]}
+                                    )
+                                }
+                            }
+                        ]
+                    }
+
+                editor = AiPostEditor(LlmClient(LlmConfig(provider="ollama"), http_transport=fake_http))
+                # Default (retranslate=False): skips already AI-edited and manual units.
+                dry_off = editor.process_project(db, pid, retranslate=False, dry_run=True)
+                self.assertEqual(dry_off["eligible_units"], 0)
+                res_off = editor.process_project(db, pid, retranslate=False)
+                self.assertEqual(res_off["updated"], 0)
+
+                # With retranslate=True: re-edits AI-edited unit, keeps manual edit untouched, creates snapshot.
+                dry_on = editor.process_project(db, pid, retranslate=True, dry_run=True)
+                self.assertEqual(dry_on["eligible_units"], 1)
+                res_on = editor.process_project(db, pid, retranslate=True)
+                self.assertEqual(res_on["updated"], 1)
+                self.assertIsNotNone(res_on["revision_id"])
+
+                after = db.get_units_by_ids(pid, [units[0].id, units[1].id])
+                self.assertEqual(after[units[0].id].ai_text, "Hello there (v2)")
+                self.assertEqual(after[units[1].id].final_text, "Thank you (manual)")
+
 
 if __name__ == "__main__":
     unittest.main()

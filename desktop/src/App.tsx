@@ -283,6 +283,17 @@ export default function App() {
             onOpenProject={handleOpenProject}
             onStartInit={handleStartInit}
             onJumpToStatus={handleJumpToStatus}
+            onProjectUpdated={(ps) => {
+              setProjectState(ps);
+              setRefreshToken((n) => n + 1);
+            }}
+            onProjectDeleted={(dir, nextSettings) => {
+              setSettings(nextSettings);
+              if (projectState && projectState.project_dir.toLowerCase() === dir.toLowerCase()) {
+                setProjectState(null);
+                setRefreshToken((n) => n + 1);
+              }
+            }}
           />
         )}
         {activeTab === "translations" && (

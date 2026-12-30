@@ -10,12 +10,15 @@ _RPGM_PATTERN = re.compile(
     r"\\[A-Za-z_]+(?:\[(?:[^\[\]]|\[[^\]]*\])*\])?|\\[\$\.\|\^!><\{\}\\]|%\d+"
 )
 
+_UNITY_PATTERN = re.compile(
+    r"\{(?:\d+)(?::[^}]*)?\}|</?[A-Za-z][^>]*>"
+)
+
 ENGINE_TAG_PATTERNS: dict[str, re.Pattern[str]] = {
     "rpgm_mv": _RPGM_PATTERN,
     "rpgm_mz": _RPGM_PATTERN,
-    "unity_mono": re.compile(
-        r"\{(?:\d+)(?::[^}]*)?\}|</?[A-Za-z][^>]*>"
-    ),
+    "unity_mono": _UNITY_PATTERN,
+    "unity_il2cpp": _UNITY_PATTERN,
     "renpy": re.compile(
         r"\{[^}]*\}|\[[^\]]+\]|%\([^)]+\)[sdif]|%[sdif]"
     ),

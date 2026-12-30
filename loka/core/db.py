@@ -240,6 +240,38 @@ class ProjectDB:
             )
         return self.get_project(project_id)
 
+    def update_project_metadata(
+        self,
+        project_id: int,
+        *,
+        name: str | None = None,
+        game_path: str | Path | None = None,
+    ) -> dict[str, Any]:
+        """Update display name and/or linked game directory for an existing project."""
+        current = self.get_project(project_id)
+        new_name = current["name"]
+        if name is not None:
+            cleaned = str(name).strip()
+            if not cleaned:
+                raise ValueError("Project name cannot be empty.")
+            new_name = cleaned
+        new_path = current["game_path"]
+        if game_path is not None:
+            cleaned_path = str(game_path).strip()
+            if not cleaned_path:
+                raise ValueError("Game folder path cannot be empty.")
+            new_path = str(Path(cleaned_path).resolve())
+        with self.conn:
+            self.conn.execute(
+                """
+                UPDATE projects
+                   SET name = ?, game_path = ?, updated_at = ?
+                 WHERE id = ?
+                """,
+                (new_name, new_path, _utc_now(), project_id),
+            )
+        return self.get_project(project_id)
+
     def upsert_extracted(
         self,
         project_id: int,

@@ -11,7 +11,12 @@ from pathlib import Path
 from typing import Any
 
 from loka.adapters.base import EngineAdapter
-from loka.adapters.unity_extractor import extract_unity_assets, find_unity_data_dir
+from loka.adapters.unity_extractor import (
+    extract_dumped_bundles,
+    extract_unity_assets,
+    find_unity_data_dir,
+    is_vertical_typewriter_junk,
+)
 from loka.core.db import ProjectDB
 from loka.core.masking import validate_unmasked_tags
 from loka.core.models import (
@@ -154,6 +159,105 @@ def compile_plugin_roslyn(game_dir: Path | str, output_dll: Path | str) -> Path:
     return out_path
 
 
+def sync_unity_runtime_captures(
+    game_dir: Path | str,
+    db: ProjectDB,
+    project_id: int,
+    *,
+    engine_id: str = "unity_mono",
+) -> dict[str, int]:
+    """Import `Translator/missing.log` and `translations_<lang>.json` into SQLite."""
+    project = db.get_project(project_id)
+    source_lang = project["source_lang"]
+    target_lang = project["target_lang"]
+    tr_dir = Path(game_dir).resolve() / "Translator"
+
+    captured_texts: list[str] = []
+    seen: set[str] = set()
+    dict_map: dict[str, str] = {}
+
+    missing_log = tr_dir / "missing.log"
+    if missing_log.is_file():
+        for line in missing_log.read_text(encoding="utf-8-sig").splitlines():
+            src = normalize_source(line.replace("\\n", "\n").strip())
+            if (
+                src
+                and not is_vertical_typewriter_junk(src)
+                and has_translatable_text(src, source_lang)
+                and src not in seen
+            ):
+                seen.add(src)
+                captured_texts.append(src)
+
+    dict_path = tr_dir / f"translations_{target_lang}.json"
+    if dict_path.is_file():
+        raw = json.loads(dict_path.read_text(encoding="utf-8-sig"))
+        if isinstance(raw, dict):
+            for k, v in raw.items():
+                if not isinstance(k, str):
+                    continue
+                src = normalize_source(k)
+                if is_vertical_typewriter_junk(src) or not has_translatable_text(src, source_lang):
+                    continue
+                if isinstance(v, str) and v:
+                    dict_map[src] = v
+                if src not in seen:
+                    seen.add(src)
+                    captured_texts.append(src)
+
+    occs = [
+        ExtractedOccurrence(
+            source_text=src,
+            context_file="UnityRuntime",
+            context_key=f"runtime[{idx}]",
+            order_index=idx,
+            category="runtime_capture",
+        )
+        for idx, src in enumerate(captured_texts)
+    ]
+    dumped_occs, dumped_bundles = extract_dumped_bundles(game_dir, source_lang=source_lang)
+    occs.extend(dumped_occs)
+    add_stats = db.add_runtime_occurrences(project_id, occs, engine_type=engine_id)
+
+    # Import dictionary translations only for still-pending units (never clobber AI/manual).
+    pending = db.get_pending_units(project_id)
+    mtl_rows = []
+    flagged = 0
+    for unit in pending:
+        val = dict_map.get(unit.source_text)
+        if not val:
+            continue
+        errs = validate_unmasked_tags(val, unit.tags, engine=engine_id)
+        if errs:
+            mtl_rows.append(
+                {
+                    "unit_id": unit.id,
+                    "mtl_text": val,
+                    "status": STATUS_FLAGGED,
+                    "error_note": "; ".join(errs),
+                }
+            )
+            flagged += 1
+        else:
+            mtl_rows.append(
+                {
+                    "unit_id": unit.id,
+                    "mtl_text": val,
+                    "status": STATUS_MTL_DONE,
+                    "error_note": "",
+                }
+            )
+
+    imported_mtl = db.save_mtl_results(project_id, mtl_rows)
+    return {
+        "added_units": add_stats["added_units"],
+        "added_occurrences": add_stats["added_occurrences"],
+        "imported_mtl": imported_mtl - flagged,
+        "flagged": flagged,
+        "dumped_bundles": dumped_bundles,
+    }
+
+
 class UnityMonoAdapter(EngineAdapter):
     engine_id = "unity_mono"
     display_name = "Unity (Mono)"
@@ -278,7 +382,7 @@ class UnityMonoAdapter(EngineAdapter):
                     raw = json.loads(cand.read_text(encoding="utf-8-sig"))
                     if isinstance(raw, dict):
                         for k, v in raw.items():
-                            if isinstance(k, str) and isinstance(v, str) and v:
+                            if isinstance(k, str) and isinstance(v, str) and v and not is_vertical_typewriter_junk(k):
                                 merged[normalize_source(k)] = v
                 except (OSError, json.JSONDecodeError):
                     pass
@@ -311,87 +415,7 @@ class UnityMonoAdapter(EngineAdapter):
         project_id: int,
     ) -> dict[str, int]:
         """Import `Translator/missing.log` and `translations_<lang>.json` into SQLite."""
-        project = db.get_project(project_id)
-        source_lang = project["source_lang"]
-        target_lang = project["target_lang"]
-        tr_dir = Path(game_dir).resolve() / "Translator"
-
-        captured_texts: list[str] = []
-        seen: set[str] = set()
-        dict_map: dict[str, str] = {}
-
-        missing_log = tr_dir / "missing.log"
-        if missing_log.is_file():
-            for line in missing_log.read_text(encoding="utf-8-sig").splitlines():
-                src = normalize_source(line.replace("\\n", "\n").strip())
-                if src and has_translatable_text(src, source_lang) and src not in seen:
-                    seen.add(src)
-                    captured_texts.append(src)
-
-        dict_path = tr_dir / f"translations_{target_lang}.json"
-        if dict_path.is_file():
-            raw = json.loads(dict_path.read_text(encoding="utf-8-sig"))
-            if isinstance(raw, dict):
-                for k, v in raw.items():
-                    if not isinstance(k, str):
-                        continue
-                    src = normalize_source(k)
-                    if not has_translatable_text(src, source_lang):
-                        continue
-                    if isinstance(v, str) and v:
-                        dict_map[src] = v
-                    if src not in seen:
-                        seen.add(src)
-                        captured_texts.append(src)
-
-        occs = [
-            ExtractedOccurrence(
-                source_text=src,
-                context_file="UnityRuntime",
-                context_key=f"runtime[{idx}]",
-                order_index=idx,
-                category="runtime_capture",
-            )
-            for idx, src in enumerate(captured_texts)
-        ]
-        add_stats = db.add_runtime_occurrences(project_id, occs, engine_type=self.engine_id)
-
-        # Import dictionary translations only for still-pending units (never clobber AI/manual).
-        pending = db.get_pending_units(project_id)
-        mtl_rows = []
-        flagged = 0
-        for unit in pending:
-            val = dict_map.get(unit.source_text)
-            if not val:
-                continue
-            errs = validate_unmasked_tags(val, unit.tags, engine=self.engine_id)
-            if errs:
-                mtl_rows.append(
-                    {
-                        "unit_id": unit.id,
-                        "mtl_text": val,
-                        "status": STATUS_FLAGGED,
-                        "error_note": "; ".join(errs),
-                    }
-                )
-                flagged += 1
-            else:
-                mtl_rows.append(
-                    {
-                        "unit_id": unit.id,
-                        "mtl_text": val,
-                        "status": STATUS_MTL_DONE,
-                        "error_note": "",
-                    }
-                )
-
-        imported_mtl = db.save_mtl_results(project_id, mtl_rows)
-        return {
-            "added_units": add_stats["added_units"],
-            "added_occurrences": add_stats["added_occurrences"],
-            "imported_mtl": imported_mtl - flagged,
-            "flagged": flagged,
-        }
+        return sync_unity_runtime_captures(game_dir, db, project_id, engine_id=self.engine_id)
 
     def generate_readme(self, project_name: str, stats: Mapping[str, Any]) -> str:
         return (

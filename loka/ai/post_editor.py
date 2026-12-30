@@ -15,6 +15,7 @@ from loka.ai.providers import LlmClient
 from loka.core.db import ProjectDB
 from loka.core.http import RequestCancelledError
 from loka.core.models import (
+    STATUS_AI_REVIEWED,
     STATUS_FAILED,
     STATUS_FLAGGED,
     STATUS_MTL_DONE,
@@ -90,6 +91,7 @@ class AiPostEditor:
         limit: int | None = None,
         include_flagged: bool = False,
         include_failed: bool = True,
+        retranslate: bool = False,
         workers: int = 1,
         request_delay: float = 0.0,
         create_snapshot: bool = True,
@@ -110,6 +112,8 @@ class AiPostEditor:
             eligible_statuses.add(STATUS_FAILED)
         if include_flagged:
             eligible_statuses.add(STATUS_FLAGGED)
+        if retranslate:
+            eligible_statuses.add(STATUS_AI_REVIEWED)
 
         if context_file:
             files = [context_file]
@@ -159,7 +163,7 @@ class AiPostEditor:
                         "speaker": r["speaker"],
                         "category": r["category"],
                         "source": r["source_text"],
-                        "mtl": r["mtl_text"],
+                        "mtl": r["mtl_text"] or r["ai_text"] or "",
                         "tags": r["tags"],
                     }
                     for _, r in slice_items

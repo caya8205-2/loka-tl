@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "loka-tl"
-version = "0.1.0"
+version = "0.2.0"
 description = "Hybrid game localization tool: auto-detect engine, Google Translate batch stage, and AI/LLM post-editing."
 readme = "README.md"
 license = { file = "LICENSE" }

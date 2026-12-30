@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.2.0
+
+Adds 64-bit Unity (IL2CPP) runtime translation support, deeper offline Unity extraction, project management controls, Stage 2 re-translation, bundled `UnityPy` in release sidecars, and branded Windows NSIS installer assets.
+
+### Added
+- **Unity (IL2CPP x64) support:** native Rust `version.dll` proxy (`runtime_native/loka_il2cpp/`) hooking `il2cpp_init` / `il2cpp_runtime_invoke` on Unity's main thread (no BoehmGC off-thread crashes), translating `TMP_Text`, `UnityEngine.UI.Text`, `TextMesh`, and `TextElement`, plus live main-thread UI refresh for newly resolved online/bridge lines.
+- **Encrypted AssetBundle dumper (Unity IL2CPP):** opt-in Deploy toggle (`Capture decrypted AssetBundles on launch`) and CLI `--dump-bundles` flag hooking `AssetBundle.LoadFromMemory*` and `LoadFromStream*` to dump decrypted `UnityFS` bundles into `Translator/dumped_bundles/` for one-shot extraction via `Import new text found while playing`.
+- **Upgraded offline Unity static extractor:** scans `globalgamemanagers.assets`, unencrypted AssetBundles/Addressables, unencrypted IL2CPP `global-metadata.dat` `StringLiteral` tables, Mono `Assembly-CSharp.dll` `#US` strings, and `.xml` / `.tsv` / `.yaml` files in `StreamingAssets`, now bundled with `UnityPy` inside the release sidecar.
+- **Project management:** `Edit` (rename project and relink game folder with engine-mismatch warning) and 2-option `Delete` (remove from Recent list only or delete workspace folder permanently, with installed-patch warning) in the Project tab.
+- **Stage 2 re-translate toggle:** `Re-translate existing lines (overwrite AI edits)` option in AI & MCP and CLI `--retranslate` (creates a rollback snapshot and preserves manual edits).
+- **Branded Windows NSIS installer:** custom `loka` icon, header BMP, and sidebar BMP configured in `tauri.conf.json`.
+
+### Fixed
+- Handled vertical TMP `<rotate=...>` / `<voffset=...>` tags, character-by-character `tmp.text += ...` typewriters, and full-width vs half-width alphanumeric mismatches (`４０`/`６０`/`ＮＧ`) in the IL2CPP proxy.
+- Skipped `UnityCrashHandler64.exe` during `version.dll` bootstrap so `Translator/translator.log` is not overwritten on exit.
+- Filtered TMP kinsoku line-breaking tables, save/asset paths (`.es3`, `.sav`), binary `TextAsset` fonts, and per-character `<rotate=90>` typewriter fragments during Unity extraction and runtime sync, while keeping short punctuated dialogue lines intact.
+- Stopped publishing raw `.sig` files alongside installers in GitHub Release assets (signatures stay embedded in `latest.json` for the in-app updater).
+
 ## v0.1.0
 
 Initial public release of `loka-tl` as a standalone desktop workbench (Windows NSIS installer, Linux `.deb` and `.AppImage`) with bundled Python backend sidecar.

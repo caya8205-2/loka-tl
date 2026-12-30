@@ -67,7 +67,24 @@ class TestDetector(unittest.TestCase):
             self.assertTrue(res.details["has_tmp"])
             self.assertTrue(res.details["has_newtonsoft"])
 
-    def test_detect_unity_il2cpp(self) -> None:
+    def test_detect_unity_il2cpp_x64_supported(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _make_fake_pe(root / "UnityPlayer.dll", 0x8664)
+            _make_fake_pe(root / "GameAssembly.dll", 0x8664)
+            meta_dir = root / "Sample_Data" / "il2cpp_data" / "Metadata"
+            meta_dir.mkdir(parents=True)
+            (meta_dir / "global-metadata.dat").write_bytes(b"\x1b\x81\xe1\x1f" + b"\x00" * 16)
+
+            res = detect_game(root)
+            self.assertEqual(res.engine_id, "unity_il2cpp")
+            self.assertTrue(res.supported)
+            self.assertEqual(res.mode, "runtime_plugin")
+            self.assertEqual(res.details["arch"], "x64")
+            self.assertTrue(res.details["has_metadata"])
+            self.assertTrue(res.details["metadata_encrypted"])
+
+    def test_detect_unity_il2cpp_x86_unsupported(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _make_fake_pe(root / "UnityPlayer.dll", 0x014C)
@@ -77,6 +94,7 @@ class TestDetector(unittest.TestCase):
             res = detect_game(root)
             self.assertEqual(res.engine_id, "unity_il2cpp")
             self.assertFalse(res.supported)
+            self.assertEqual(res.mode, "unsupported")
             self.assertEqual(res.details["arch"], "x86")
 
     def test_detect_renpy(self) -> None:

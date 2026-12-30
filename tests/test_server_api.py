@@ -739,6 +739,99 @@ class TestServerApiAndSettings(unittest.TestCase):
         self.assertEqual(final["percent"], 100)
         self.assertIsNone(final["eta_sec"])
 
+    def test_project_metadata_rename_relink_and_delete(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings_path = root / "settings.json"
+            game1 = root / "game1"
+            game2 = root / "game2"
+            game1.mkdir()
+            game2.mkdir()
+            proj_dir = root / "workspace" / "demo-en"
+            proj_dir.mkdir(parents=True)
+            with ProjectDB(proj_dir / "project.db") as db:
+                db.create_or_update_project(
+                    name="Demo One",
+                    game_path=game1,
+                    engine_type="rpgm_mv",
+                    source_lang="ja",
+                    target_lang="en",
+                )
+
+            old_env = os.environ.get("LOKA_SETTINGS_PATH")
+            os.environ["LOKA_SETTINGS_PATH"] = str(settings_path)
+            server = LokaApiServer(host="127.0.0.1", port=0, require_token=True)
+            base_url = server.start_background()
+            tok = server.token
+            try:
+                st, _ = _http_json(
+                    f"{base_url}/api/projects/open",
+                    method="POST",
+                    body={"project_dir": str(proj_dir)},
+                    token=tok,
+                )
+                self.assertEqual(st, 200)
+
+                # Rename + relink to moved game2 folder
+                st, updated = _http_json(
+                    f"{base_url}/api/projects/metadata",
+                    method="PATCH",
+                    body={"project_dir": str(proj_dir), "name": "Demo Renamed", "game_path": str(game2)},
+                    token=tok,
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(updated["project"]["name"], "Demo Renamed")
+                self.assertEqual(Path(updated["project"]["game_path"]).resolve(), game2.resolve())
+
+                # Reject missing game folder
+                st, _ = _http_json(
+                    f"{base_url}/api/projects/metadata",
+                    method="PATCH",
+                    body={"project_dir": str(proj_dir), "game_path": str(root / "nope")},
+                    token=tok,
+                )
+                self.assertEqual(st, 400)
+
+                # Remove from recent list only -> keeps workspace files intact
+                st, rem = _http_json(
+                    f"{base_url}/api/projects/delete",
+                    method="POST",
+                    body={"project_dir": str(proj_dir), "delete_files": False},
+                    token=tok,
+                )
+                self.assertEqual(st, 200)
+                self.assertFalse(rem["deleted_files"])
+                self.assertEqual(rem["settings"]["recent_projects"], [])
+                self.assertTrue((proj_dir / "project.db").is_file())
+
+                # Refuse permanent delete on a non-workspace folder (no project.db)
+                st, _ = _http_json(
+                    f"{base_url}/api/projects/delete",
+                    method="POST",
+                    body={"project_dir": str(game2), "delete_files": True},
+                    token=tok,
+                )
+                self.assertEqual(st, 400)
+                self.assertTrue(game2.is_dir())
+
+                # Permanent delete removes workspace folder cleanly
+                st, gone = _http_json(
+                    f"{base_url}/api/projects/delete",
+                    method="POST",
+                    body={"project_dir": str(proj_dir), "delete_files": True},
+                    token=tok,
+                )
+                self.assertEqual(st, 200)
+                self.assertTrue(gone["deleted_files"])
+                self.assertFalse(proj_dir.exists())
+                self.assertTrue(game2.is_dir())
+            finally:
+                server.stop()
+                if old_env is None:
+                    os.environ.pop("LOKA_SETTINGS_PATH", None)
+                else:
+                    os.environ["LOKA_SETTINGS_PATH"] = old_env
+
 
 if __name__ == "__main__":
     unittest.main()

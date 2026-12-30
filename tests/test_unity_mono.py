@@ -7,7 +7,11 @@ import zipfile
 from pathlib import Path
 
 from loka.adapters.detector import detect_game
-from loka.adapters.unity_extractor import extract_aligned_utf8_strings
+from loka.adapters.unity_extractor import (
+    extract_aligned_utf8_strings,
+    extract_mono_user_strings,
+    extract_unity_assets,
+)
 from loka.adapters.unity_mono import UnityMonoAdapter
 from loka.bridge.server import RuntimeBridgeServer
 from loka.core.backup import BackupManager
@@ -54,18 +58,51 @@ class _FakeTranslator(BaseTranslator):
 
 class TestUnityMono(unittest.TestCase):
     def test_extract_aligned_utf8_strings_filters_noise(self) -> None:
+        tmp_kinsoku = (
+            ")]} )》〉」』】〕〗〞’”｠»ヽヾーァィゥェォッャュョヮヵヶぁぃぅぇぉっゃゅょゎヵヶ"
+            "ㇰㇱㇲㇳㇴㇵㇶㇷㇸㇹㇺㇻㇼㇽㇾㇿ々〻‐゠–〜?!‼⁇⁈⁉・、%,.;:。！？]）:;=}¢°”‡°C〆%, ."
+        )
         blob = b"".join(
             [
                 b"\x00\x00\x00\x00",
                 _pack_unity_str("はじまりの森"),
                 _pack_unity_str("Assets/Textures/森.png"),
+                _pack_unity_str("せーぶ/せーぶふぁいる.es3"),
+                _pack_unity_str("save/slot1.sav"),
+                _pack_unity_str(tmp_kinsoku),
                 _pack_unity_str("。、！？…‥（）「」『』【】・！"),
                 _pack_unity_str("こんにちは\x01世界"),
+                _pack_unity_str("ん、ん、ん、ん、ん、ん！"),
+                _pack_unity_str("あっ、ちょっと待って！"),
                 _pack_unity_str("選択肢A"),
             ]
         )
         found = extract_aligned_utf8_strings(blob, source_lang="ja")
-        self.assertEqual(found, ["はじまりの森", "選択肢A"])
+        self.assertEqual(found, ["はじまりの森", "ん、ん、ん、ん、ん、ん！", "あっ、ちょっと待って！", "選択肢A"])
+
+    def test_extract_streaming_xml_tsv_yaml_and_safe_empty_dll(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            game_dir = Path(tmp) / "game"
+            data_dir = game_dir / "Demo_Data"
+            sa_dir = data_dir / "StreamingAssets"
+            managed = data_dir / "Managed"
+            sa_dir.mkdir(parents=True)
+            managed.mkdir(parents=True)
+            (managed / "Assembly-CSharp.dll").write_bytes(b"not-a-pe")
+            (sa_dir / "dialog.xml").write_text(
+                '<dialog><line speaker="ルナ">おはようございます</line></dialog>',
+                encoding="utf-8",
+            )
+            (sa_dir / "table.tsv").write_text("id\ttext\n1\t秘密のノート\n", encoding="utf-8")
+            (sa_dir / "labels.yaml").write_text("title: タイトル画面\n", encoding="utf-8")
+
+            self.assertEqual(extract_mono_user_strings(data_dir, source_lang="ja"), [])
+            occs = extract_unity_assets(game_dir, source_lang="ja")
+            texts = {o.source_text for o in occs}
+            self.assertIn("ルナ", texts)
+            self.assertIn("おはようございます", texts)
+            self.assertIn("秘密のノート", texts)
+            self.assertIn("タイトル画面", texts)
 
     def test_unity_mono_e2e_stage_sync_export_restore(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -70,6 +70,8 @@ def main() -> int:
         "--hidden-import",
         "loka.adapters.unity_mono",
         "--hidden-import",
+        "loka.adapters.unity_il2cpp",
+        "--hidden-import",
         "loka.adapters.unity_extractor",
         "--hidden-import",
         "loka.adapters.renpy",
@@ -81,8 +83,30 @@ def main() -> int:
         "PIL.ImageFont",
         "--hidden-import",
         "PIL.ImageChops",
-        str(REPO_ROOT / "loka" / "__main__.py"),
     ]
+
+    try:
+        import UnityPy as _unitypy  # noqa: F401
+    except ImportError:
+        _unitypy = None
+
+    if _unitypy is not None:
+        cmd.extend(
+            [
+                "--collect-all",
+                "UnityPy",
+                "--collect-all",
+                "fmod_toolkit",
+                "--collect-binaries",
+                "astc_encoder",
+                "--collect-binaries",
+                "etcpak",
+                "--collect-binaries",
+                "texture2ddecoder",
+            ]
+        )
+
+    cmd.append(str(REPO_ROOT / "loka" / "__main__.py"))
 
     print(f"Building sidecar for {triple}...", flush=True)
     subprocess.run(cmd, check=True, cwd=REPO_ROOT)

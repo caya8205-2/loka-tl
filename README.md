@@ -51,7 +51,7 @@ Machine translation on games breaks in two predictable ways: control codes get m
 | RPG Maker MZ | `direct_patch` | Extracts `data/*.json` including `code 101` speaker names, writes patched JSON and `Loka_MessageWrap.js`. |
 | Unity (Mono) | `runtime_plugin` | Pre-extracts text assets with optional `UnityPy` (including stripped TypeTree fallback), deploys a Doorstop and Harmony reflection plugin (`LokaUnityTranslator.dll` plus optional Roslyn fallback), syncs runtime captures, and serves a local HTTP live bridge. |
 | Ren'Py | `direct_patch` | Reads `.rpy` and `.rpa` archives safely with a restricted unpickler, then writes non-destructive `game/tl/<lang>/loka_strings.rpy` and runtime hooks. |
-| Unity (IL2CPP) | `unsupported` | Detected and reported as unsupported; patching is not implemented yet. |
+| Unity (IL2CPP) | `runtime_plugin` | Windows x64 support via native `version.dll` proxy hooking runtime `il2cpp_*` exports (`TMP_Text`, `UI.Text`, `TextMesh`, `UIElements.TextElement`), compatible with encrypted `global-metadata.dat`, shared `Translator/` sync and live bridge. 32-bit x86 IL2CPP is reported as unsupported. |
 
 ## Getting started
 

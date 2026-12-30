@@ -41,6 +41,7 @@ desktop/src-tauri/binaries/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
 desktop/.vite/
+runtime_native/loka_il2cpp/target/
 *.tsbuildinfo
 npm-debug.log*
 loka/web_dist/

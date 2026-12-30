@@ -317,9 +317,21 @@ def set_theme(theme: str) -> dict[str, Any]:
 
 def add_recent_project(project_dir: str | Path) -> dict[str, Any]:
     norm = str(Path(project_dir).resolve())
+    norm_cmp = os.path.normcase(norm)
     data = load_settings()
-    items = [norm] + [p for p in data["recent_projects"] if Path(p).resolve() != Path(norm)]
+    items = [norm] + [
+        p for p in data["recent_projects"] if os.path.normcase(str(Path(p).resolve())) != norm_cmp
+    ]
     data["recent_projects"] = items[:10]
+    return save_settings(data)
+
+
+def remove_recent_project(project_dir: str | Path) -> dict[str, Any]:
+    norm_cmp = os.path.normcase(str(Path(project_dir).resolve()))
+    data = load_settings()
+    data["recent_projects"] = [
+        p for p in data["recent_projects"] if os.path.normcase(str(Path(p).resolve())) != norm_cmp
+    ]
     return save_settings(data)
 
 

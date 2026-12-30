@@ -48,6 +48,7 @@ export function AiMcpView({
   const [aiWorkers, setAiWorkers] = useState(Math.max(1, Math.min(8, settings.run_prefs.ai_workers ?? 1)));
   const [aiDelaySec, setAiDelaySec] = useState(Math.max(0, Math.min(60, settings.run_prefs.ai_delay_sec ?? 0)));
   const [includeFlagged, setIncludeFlagged] = useState(settings.run_prefs.include_flagged);
+  const [retranslateAi, setRetranslateAi] = useState(false);
   const [selectedRevId, setSelectedRevId] = useState<string>("");
 
   const [mcpJson, setMcpJson] = useState("");
@@ -156,6 +157,7 @@ export function AiMcpView({
         context_file: sceneFile || undefined,
         batch_size: batchSize,
         include_flagged: includeFlagged,
+        retranslate: retranslateAi,
       });
       const lines = [
         `Dry run: eligible_units=${res.eligible_units}, chunks=${res.chunks}, first_chunk_glossary=${res.first_chunk_glossary}`,
@@ -180,6 +182,7 @@ export function AiMcpView({
         context_file: sceneFile || undefined,
         batch_size: batchSize,
         include_flagged: includeFlagged,
+        retranslate: retranslateAi,
         workers: aiWorkers,
         request_delay: aiDelaySec,
       });
@@ -439,13 +442,20 @@ export function AiMcpView({
                   Lines per request packs multiple lines into one API call (25-40 uses fewer requests per minute). Parallel requests sends multiple calls at once; Request delay adds a gap between calls for strict rate limits.
                 </p>
 
-                <div className="border-t border-[var(--hairline)] pt-4">
+                <div className="flex flex-col gap-3.5 border-t border-[var(--hairline)] pt-4">
                   <SettingSwitchRow
                     title="Include flagged units (Needs review)"
                     description="Send units with tag warnings back through AI post-editing."
                     checked={includeFlagged}
                     disabled={isBusy}
                     onChange={setIncludeFlagged}
+                  />
+                  <SettingSwitchRow
+                    title="Re-translate existing lines (overwrite AI edits)"
+                    description="Re-run AI post-editing on already AI-edited lines (e.g. after updating glossary or importing new runtime text). Creates a rollback snapshot and preserves manual edits."
+                    checked={retranslateAi}
+                    disabled={isBusy}
+                    onChange={setRetranslateAi}
                   />
                 </div>
 
