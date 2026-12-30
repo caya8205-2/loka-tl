@@ -39,6 +39,8 @@ def main() -> int:
 
     runtime_assets = REPO_ROOT / "loka" / "runtime_assets"
     add_data = f"{runtime_assets}{os.pathsep}loka/runtime_assets"
+    skill_dir = REPO_ROOT / "skills" / "loka-tl"
+    skill_add_data = f"{skill_dir}{os.pathsep}skills/loka-tl"
 
     cmd = [
         sys.executable,
@@ -59,6 +61,8 @@ def main() -> int:
         str(BUILD_WORK),
         "--add-data",
         add_data,
+        "--add-data",
+        skill_add_data,
         "--hidden-import",
         "loka.server.api",
         "--hidden-import",

@@ -421,7 +421,7 @@ def _cmd_ai_edit(args: argparse.Namespace) -> int:
 
 
 def _cmd_mcp(args: argparse.Namespace) -> int:
-    server = LokaMcpServer(args.project_dir)
+    server = LokaMcpServer(args.project_dir or None)
     try:
         server.serve_stdio()
         return 0
@@ -430,7 +430,7 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
 
 
 def _cmd_mcp_config(args: argparse.Namespace) -> int:
-    _print_json(build_mcp_client_config(args.project_dir))
+    _print_json(build_mcp_client_config(args.project_dir or None))
     return 0
 
 
@@ -698,11 +698,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ai.set_defaults(func=_cmd_ai_edit)
 
     p_mcp = sub.add_parser("mcp", help="Run the stdio MCP server for external AI agents.")
-    p_mcp.add_argument("project_dir")
+    p_mcp.add_argument("project_dir", nargs="?", default="")
     p_mcp.set_defaults(func=_cmd_mcp)
 
     p_mcp_cfg = sub.add_parser("mcp-config", help="Print ready-to-paste MCP client JSON config.")
-    p_mcp_cfg.add_argument("project_dir")
+    p_mcp_cfg.add_argument("project_dir", nargs="?", default="")
     p_mcp_cfg.set_defaults(func=_cmd_mcp_config)
 
     p_serve = sub.add_parser("serve", help="Run the local HTTP/JSON API server for the React/Tauri UI.")

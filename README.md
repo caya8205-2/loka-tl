@@ -117,9 +117,12 @@ loka ai-edit ".\workspace\<project-slug>" --provider gemini --model gemini-2.5-f
 loka revision ".\workspace\<project-slug>" list
 loka revision ".\workspace\<project-slug>" restore 1
 
-# 8. Print MCP client config or run the stdio MCP server
-loka mcp-config ".\workspace\<project-slug>"
-loka mcp ".\workspace\<project-slug>"
+# 8. Print global MCP client config or run the stdio MCP server
+#    (omit project path for global multi-project mode, or pass a folder to pin one project)
+loka mcp-config
+loka mcp
+
+#    Optional companion agent skill (for /loka-tl slash command): skills/loka-tl/SKILL.md
 
 # 9. Apply patch to the game folder, export a ZIP, or restore the original files
 loka apply ".\workspace\<project-slug>"

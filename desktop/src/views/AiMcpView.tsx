@@ -11,6 +11,7 @@ import {
 import { api } from "../api/client";
 import { ConfirmModal } from "../components/ConfirmModal";
 import { LlmProfilesModal } from "../components/LlmProfilesModal";
+import { McpInstallModal } from "../components/McpInstallModal";
 import { NumberInput } from "../components/NumberInput";
 import { SelectDropdown } from "../components/SelectDropdown";
 import { StatusBanner } from "../components/StatusBanner";
@@ -54,6 +55,7 @@ export function AiMcpView({
   const [mcpJson, setMcpJson] = useState("");
   const [dryRunOutput, setDryRunOutput] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
+  const [mcpInstallOpen, setMcpInstallOpen] = useState(false);
   const [restoreConfirmOpen, setRestoreConfirmOpen] = useState(false);
   const [banner, setBanner] = useState<{ msg: string; tone: "info" | "ok" | "error" } | null>(null);
   const logEndRef = useRef<HTMLDivElement | null>(null);
@@ -62,15 +64,11 @@ export function AiMcpView({
   const isBusy = job.status === "running" || job.status === "paused" || job.status === "cancelling";
 
   useEffect(() => {
-    if (!projectDir) {
-      setMcpJson("");
-      return;
-    }
     api
-      .getMcpConfig(projectDir)
+      .getMcpConfig()
       .then((cfg) => setMcpJson(JSON.stringify(cfg, null, 2)))
       .catch(() => setMcpJson(""));
-  }, [projectDir]);
+  }, []);
 
   useEffect(() => {
     const revs = projectState?.revisions ?? [];
@@ -527,17 +525,25 @@ export function AiMcpView({
             </section>
 
             <section className="loka-card flex min-w-0 flex-col gap-2.5 p-5 xl:col-span-5">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-[14px] font-semibold text-[var(--ink)]">External AI agent (MCP stdio)</h2>
-                <button type="button" onClick={handleCopyMcp} className="loka-btn h-8 px-3 text-[12.5px]">
-                  <HugeiconsIcon icon={Copy01Icon} size={14} strokeWidth={1.8} />
-                  <span>Copy config</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button type="button" onClick={() => setMcpInstallOpen(true)} className="loka-btn loka-btn-primary h-8 px-3 text-[12.5px]">
+                    <span>Install skill & MCP</span>
+                  </button>
+                  <button type="button" onClick={handleCopyMcp} className="loka-btn h-8 px-3 text-[12.5px]">
+                    <HugeiconsIcon icon={Copy01Icon} size={14} strokeWidth={1.8} />
+                    <span>Copy config</span>
+                  </button>
+                </div>
               </div>
+              <p className="text-[11.5px] leading-snug text-[var(--muted)]">
+                Global config for all projects. Auto-follows your active project, or switch via <code className="font-mono-ui">list_projects</code> / <code className="font-mono-ui">select_project</code>. Install MCP and <code className="font-mono-ui">/loka-tl</code> skill separately for Antigravity, Claude Code, OpenCode, Codex, Hermes, Pi, or Cursor.
+              </p>
               <textarea
                 readOnly
                 value={mcpJson}
-                className="loka-textarea font-mono-ui h-56 text-[11.5px]"
+                className="loka-textarea font-mono-ui h-48 text-[11.5px]"
               />
             </section>
           </div>
@@ -551,6 +557,12 @@ export function AiMcpView({
         providerPresets={settings.provider_presets}
         onClose={() => setModalOpen(false)}
         onSave={handleSaveProfiles}
+      />
+
+      <McpInstallModal
+        open={mcpInstallOpen}
+        onClose={() => setMcpInstallOpen(false)}
+        onInstalled={(msg) => setBanner({ msg, tone: "ok" })}
       />
 
       <ConfirmModal

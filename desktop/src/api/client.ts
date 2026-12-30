@@ -8,6 +8,8 @@ import type {
   GlossaryEntry,
   JobSnapshot,
   LlmProfile,
+  McpHarnessInfo,
+  McpHarnessInstallResult,
   OverlayLayerState,
   OverlayRegion,
   ProjectState,
@@ -264,8 +266,25 @@ export const api = {
       project_dir,
       revision_id,
     }),
-  getMcpConfig: (project_dir: string) =>
-    request<Record<string, unknown>>("GET", `/api/mcp-config?project_dir=${encodeURIComponent(project_dir)}`),
+  getMcpConfig: (project_dir?: string) =>
+    request<Record<string, unknown>>(
+      "GET",
+      project_dir ? `/api/mcp-config?project_dir=${encodeURIComponent(project_dir)}` : "/api/mcp-config"
+    ),
+  installMcpSkill: () =>
+    request<{ installed_path: string; size_bytes: number }>("POST", "/api/mcp-skill/install", {}),
+  listMcpHarnesses: () =>
+    request<{ harnesses: McpHarnessInfo[] }>("GET", "/api/mcp/harnesses"),
+  installMcpTargets: (payload: {
+    harnesses: string[];
+    install_mcp: boolean;
+    install_skill: boolean;
+  }) =>
+    request<{ results: McpHarnessInstallResult[]; harnesses: McpHarnessInfo[] }>(
+      "POST",
+      "/api/mcp/install",
+      payload
+    ),
 
   deployStage: (payload: {
     project_dir: string;

@@ -1,8 +1,11 @@
 import io
 import json
+import os
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from loka.core.db import ProjectDB
 from loka.core.models import (
@@ -12,7 +15,9 @@ from loka.core.models import (
     ExtractedOccurrence,
 )
 from loka.core.overrides import decrypt_rpgm_image, encrypt_rpgm_image
-from loka.mcp_server.server import LokaMcpServer, build_mcp_client_config
+from loka.mcp_server.harnesses import install_for_harnesses, list_harnesses
+from loka.mcp_server.server import LokaMcpServer, build_mcp_client_config, install_mcp_skill
+from loka.server.settings_store import add_recent_project
 
 
 class TestMcpServer(unittest.TestCase):
@@ -75,7 +80,7 @@ class TestMcpServer(unittest.TestCase):
                 lines = [json.loads(ln) for ln in out_buf.getvalue().splitlines() if ln.strip()]
                 # notifications/initialized produces no response
                 self.assertEqual([ln["id"] for ln in lines], [1, 2, 3, 4])
-                self.assertEqual(len(lines[2]["result"]["tools"]), 15)
+                self.assertEqual(len(lines[2]["result"]["tools"]), 17)
                 self.assertEqual(lines[3]["error"]["code"], -32601)
 
                 # Agent workflow tools
@@ -234,6 +239,201 @@ class TestMcpServer(unittest.TestCase):
                 self.assertEqual(self._call(server, 6, "list_overrides")["overrides"], [])
             finally:
                 server.close()
+
+    def test_global_multi_project_auto_follow_and_switch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings_file = root / "settings.json"
+            proj_a = root / "ws" / "alpha-en"
+            proj_b = root / "ws" / "beta-en"
+            proj_a.mkdir(parents=True)
+            proj_b.mkdir(parents=True)
+
+            with ProjectDB(proj_a / "project.db") as db:
+                pid = db.create_or_update_project(name="Alpha", game_path=root / "g1", engine_type="rpgm_mv")
+                db.upsert_extracted(
+                    pid,
+                    [ExtractedOccurrence("こんにちは", "Map001.json", "e1[0]", 0, "dialog")],
+                    engine_type="rpgm_mv",
+                )
+            with ProjectDB(proj_b / "project.db") as db:
+                pid = db.create_or_update_project(name="Beta", game_path=root / "g2", engine_type="unity_il2cpp")
+                db.upsert_extracted(
+                    pid,
+                    [
+                        ExtractedOccurrence("おはよう", "level1", "s[0]", 0, "dialog"),
+                        ExtractedOccurrence("おやすみ", "level1", "s[1]", 1, "dialog"),
+                    ],
+                    engine_type="unity_il2cpp",
+                )
+
+            with mock.patch.dict(os.environ, {"LOKA_SETTINGS_PATH": str(settings_file)}):
+                global_cfg = build_mcp_client_config()
+                self.assertEqual(global_cfg["mcpServers"]["loka-tl"]["args"], ["-m", "loka.mcp_server"])
+
+                server = LokaMcpServer()
+                try:
+                    empty = self._call(server, 1, "list_projects")
+                    self.assertEqual(empty["mode"], "auto")
+                    self.assertEqual(empty["projects"], [])
+
+                    # User opens Alpha in desktop app -> auto-follows Alpha
+                    add_recent_project(proj_a)
+                    st_a = self._call(server, 2, "get_project_status")
+                    self.assertEqual(st_a["project"]["name"], "Alpha")
+                    self.assertEqual(st_a["unique_units"], 1)
+
+                    # User switches to Beta in desktop app -> auto-follows Beta automatically
+                    add_recent_project(proj_b)
+                    st_b = self._call(server, 3, "get_project_status")
+                    self.assertEqual(st_b["project"]["name"], "Beta")
+                    self.assertEqual(st_b["unique_units"], 2)
+
+                    listed = self._call(server, 4, "list_projects")
+                    self.assertEqual(len(listed["projects"]), 2)
+                    by_name = {p["name"]: p for p in listed["projects"]}
+                    self.assertTrue(by_name["Beta"]["active"])
+                    self.assertFalse(by_name["Alpha"]["active"])
+
+                    # Agent explicitly selects Alpha by name
+                    sel = self._call(server, 5, "select_project", {"project": "alpha"})
+                    self.assertEqual(sel["mode"], "selected")
+                    self.assertEqual(sel["project"]["name"], "Alpha")
+                    self.assertEqual(self._call(server, 6, "get_project_status")["project"]["name"], "Alpha")
+
+                    # Return to auto-follow -> snaps back to Beta (latest active project)
+                    auto = self._call(server, 7, "select_project", {"project": "auto"})
+                    self.assertEqual(auto["mode"], "auto")
+                    self.assertEqual(auto["project"]["name"], "Beta")
+                finally:
+                    server.close()
+
+    def test_install_mcp_skill_copies_bundled_skill_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dest_dir = Path(tmp) / "skills" / "loka-tl"
+            res = install_mcp_skill(dest_dir)
+            installed = Path(res["installed_path"])
+            self.assertEqual(installed, dest_dir.resolve() / "SKILL.md")
+            self.assertTrue(installed.is_file())
+            content = installed.read_text(encoding="utf-8")
+            self.assertIn("name: loka-tl", content)
+            self.assertIn("select_project", content)
+            self.assertEqual(res["size_bytes"], installed.stat().st_size)
+
+    def test_harnesses_detect_and_separate_install_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            # Pre-create Claude Code and OpenCode dirs with existing configs
+            (home / ".claude").mkdir()
+            (home / ".claude.json").write_text(
+                json.dumps({"numStartups": 3, "mcpServers": {"other": {"command": "other-cli"}}}),
+                encoding="utf-8",
+            )
+            oc_dir = home / ".config" / "opencode"
+            oc_dir.mkdir(parents=True)
+            (oc_dir / "opencode.json").write_text(
+                json.dumps({"theme": "dark", "mcp": {"existing": {"type": "local", "command": ["foo"]}}}),
+                encoding="utf-8",
+            )
+
+            listed = list_harnesses(home_dir=home)
+            # Detected harnesses should sort first
+            self.assertTrue(listed[0]["detected"])
+            self.assertTrue(listed[1]["detected"])
+            by_id = {h["id"]: h for h in listed}
+            self.assertTrue(by_id["claude_code"]["detected"])
+            self.assertTrue(by_id["opencode"]["detected"])
+            self.assertFalse(by_id["pi"]["detected"])
+            self.assertFalse(by_id["claude_code"]["mcp_installed"])
+            self.assertFalse(by_id["claude_code"]["skill_installed"])
+
+            # Install MCP only for Claude Code + OpenCode
+            res_mcp = install_for_harnesses(
+                ["claude_code", "opencode"],
+                install_mcp=True,
+                install_skill=False,
+                home_dir=home,
+            )
+            self.assertTrue(all(r["mcp_installed"] and not r["skill_installed"] and not r["error"] for r in res_mcp))
+
+            claude_cfg = json.loads((home / ".claude.json").read_text(encoding="utf-8"))
+            self.assertEqual(claude_cfg["numStartups"], 3)
+            self.assertIn("other", claude_cfg["mcpServers"])
+            self.assertEqual(claude_cfg["mcpServers"]["loka-tl"]["type"], "stdio")
+            self.assertFalse((home / ".claude" / "skills" / "loka-tl" / "SKILL.md").exists())
+
+            oc_cfg = json.loads((oc_dir / "opencode.json").read_text(encoding="utf-8"))
+            self.assertEqual(oc_cfg["theme"], "dark")
+            self.assertIn("existing", oc_cfg["mcp"])
+            self.assertEqual(oc_cfg["mcp"]["loka-tl"]["type"], "local")
+            self.assertIsInstance(oc_cfg["mcp"]["loka-tl"]["command"], list)
+
+            # Install Skill only for Pi (even when not pre-detected)
+            res_skill = install_for_harnesses(
+                ["pi"],
+                install_mcp=False,
+                install_skill=True,
+                home_dir=home,
+            )
+            self.assertEqual(len(res_skill), 1)
+            self.assertFalse(res_skill[0]["mcp_installed"])
+            self.assertTrue(res_skill[0]["skill_installed"])
+            self.assertFalse((home / ".pi" / "agent" / "mcp.json").exists())
+            self.assertTrue((home / ".pi" / "agent" / "skills" / "loka-tl" / "SKILL.md").is_file())
+
+            # Verify updated status flags
+            after = {h["id"]: h for h in list_harnesses(home_dir=home)}
+            self.assertTrue(after["claude_code"]["mcp_installed"])
+            self.assertFalse(after["claude_code"]["skill_installed"])
+            self.assertFalse(after["pi"]["mcp_installed"])
+            self.assertTrue(after["pi"]["skill_installed"])
+
+    def test_harnesses_toml_and_yaml_non_destructive_and_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            # Codex existing config.toml
+            codex_dir = home / ".codex"
+            codex_dir.mkdir()
+            (codex_dir / "config.toml").write_text(
+                'model = "gpt-5"\n\n[mcp_servers.other]\ncommand = "other"\nargs = ["--flag"]\n',
+                encoding="utf-8",
+            )
+            # Hermes existing config.yaml
+            hermes_dir = home / ".hermes"
+            hermes_dir.mkdir()
+            (hermes_dir / "config.yaml").write_text(
+                "model: nous/hermes\nmcp_servers:\n  other:\n    command: other-bin\n    args:\n      - run\nlogging:\n  level: info\n",
+                encoding="utf-8",
+            )
+
+            # Install both MCP + Skill twice to verify idempotency
+            for _ in range(2):
+                res = install_for_harnesses(
+                    ["codex", "hermes"],
+                    install_mcp=True,
+                    install_skill=True,
+                    home_dir=home,
+                )
+                self.assertTrue(all(r["mcp_installed"] and r["skill_installed"] and not r["error"] for r in res))
+
+            parsed_toml = tomllib.loads((codex_dir / "config.toml").read_text(encoding="utf-8"))
+            self.assertEqual(parsed_toml["model"], "gpt-5")
+            self.assertIn("other", parsed_toml["mcp_servers"])
+            self.assertIn("loka-tl", parsed_toml["mcp_servers"])
+            self.assertTrue((home / ".agents" / "skills" / "loka-tl" / "SKILL.md").is_file())
+
+            yaml_text = (hermes_dir / "config.yaml").read_text(encoding="utf-8")
+            self.assertIn("model: nous/hermes", yaml_text)
+            self.assertIn("other:", yaml_text)
+            self.assertIn("logging:", yaml_text)
+            self.assertEqual(yaml_text.count("  loka-tl:"), 1)
+            self.assertTrue((hermes_dir / "skills" / "loka-tl" / "SKILL.md").is_file())
+
+            after = {h["id"]: h for h in list_harnesses(home_dir=home)}
+            self.assertTrue(after["codex"]["mcp_installed"])
+            self.assertTrue(after["codex"]["skill_installed"])
+            self.assertTrue(after["hermes"]["mcp_installed"])
+            self.assertTrue(after["hermes"]["skill_installed"])
 
 
 if __name__ == "__main__":

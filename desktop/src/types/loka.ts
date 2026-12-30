@@ -257,6 +257,28 @@ export interface AiImageEditResult {
   model_used: string;
 }
 
+export interface McpHarnessInfo {
+  id: string;
+  name: string;
+  detected: boolean;
+  mcp_path: string;
+  mcp_installed: boolean;
+  mcp_format: "json" | "toml" | "yaml";
+  skill_path: string;
+  skill_installed: boolean;
+  note: string;
+}
+
+export interface McpHarnessInstallResult {
+  id: string;
+  name: string;
+  mcp_installed: boolean;
+  skill_installed: boolean;
+  mcp_path: string;
+  skill_path: string;
+  error: string;
+}
+
 export const SOURCE_LANGUAGES: ReadonlyArray<{ label: string; code: string }> = [
   { label: "Japanese (ja)", code: "ja" },
   { label: "Chinese Simplified (zh-CN)", code: "zh-CN" },

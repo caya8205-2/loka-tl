@@ -58,7 +58,8 @@ from loka.core.overrides import (
     stage_overrides,
 )
 from loka.core.packager import package_zip
-from loka.mcp_server.server import build_mcp_client_config
+from loka.mcp_server.harnesses import install_for_harnesses, list_harnesses
+from loka.mcp_server.server import build_mcp_client_config, install_mcp_skill
 from loka.server.jobs import JobManager
 from loka.server.settings_store import (
     PROVIDER_OPTIONS,
@@ -1012,9 +1013,31 @@ class LokaApiServer:
 
         if method == "GET" and path == "/api/mcp-config":
             raw_dir = self._qstr(query, "project_dir").strip()
-            if not raw_dir:
-                raise _ApiError(400, "project_dir query parameter is required.")
-            return build_mcp_client_config(raw_dir)
+            return build_mcp_client_config(raw_dir or None)
+
+        if method == "POST" and path == "/api/mcp-skill/install":
+            return install_mcp_skill()
+
+        if method == "GET" and path == "/api/mcp/harnesses":
+            return {"harnesses": list_harnesses()}
+
+        if method == "POST" and path == "/api/mcp/install":
+            raw_harnesses = body.get("harnesses")
+            if not isinstance(raw_harnesses, list) or not raw_harnesses:
+                raise _ApiError(400, "Select at least one AI harness.")
+            install_mcp = bool(body.get("install_mcp", False))
+            install_skill = bool(body.get("install_skill", False))
+            if not install_mcp and not install_skill:
+                raise _ApiError(400, "Select at least one component to install (MCP server or Agent skill).")
+            results = install_for_harnesses(
+                [str(h) for h in raw_harnesses],
+                install_mcp=install_mcp,
+                install_skill=install_skill,
+            )
+            return {
+                "results": results,
+                "harnesses": list_harnesses(),
+            }
 
         # Deploy
         if method == "POST" and path in ("/api/deploy/stage", "/api/deploy/apply", "/api/deploy/export-zip"):
